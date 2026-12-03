@@ -269,6 +269,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/createUpdaterManifest.mjs
+          gh release delete-asset "${TAG_NAME}" "EcoPaste_${RELEASE_VERSION}_x64-setup.exe.sig" --yes || true
           shopt -s nullglob
           manifests=("${UPDATER_MANIFEST_DIR}"/*.json)
           if (( ${#manifests[@]} == 0 )); then
@@ -405,11 +406,9 @@ jobs:
           release_assets="${RUNNER_TEMP}/macos-${BUNDLE_ARCH}-release"
           mkdir -p "${release_assets}"
           cp "${tar_asset}" "${release_assets}/EcoPaste_${RELEASE_VERSION}_${BUNDLE_ARCH}.app.tar.gz"
-          cp "${sig_asset}" "${release_assets}/EcoPaste_${RELEASE_VERSION}_${BUNDLE_ARCH}.app.tar.gz.sig"
           gh release upload "${TAG_NAME}" \
             "${dmg_asset}" \
             "${release_assets}/EcoPaste_${RELEASE_VERSION}_${BUNDLE_ARCH}.app.tar.gz" \
-            "${release_assets}/EcoPaste_${RELEASE_VERSION}_${BUNDLE_ARCH}.app.tar.gz.sig" \
             --clobber
 
       - name: Publish macOS updater manifest
@@ -424,6 +423,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
           TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
           UPDATER_MANIFEST_DIR: ${{ runner.temp }}/ecopaste-updater
+          UPDATER_SIGNATURE_FILE: src-tauri/target/${{ matrix.target }}/release/bundle/macos/EcoPaste.app.tar.gz.sig
           UPDATER_TARGETS: ${{ matrix.updater_target }}
         run: |
           set -euo pipefail

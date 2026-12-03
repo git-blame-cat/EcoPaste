@@ -220,6 +220,7 @@ async function main() {
     GITHUB_SERVER_URL: serverUrl,
     TAG_NAME: tagName,
     UPDATER_MANIFEST_DIR: outputDir,
+    UPDATER_SIGNATURE_FILE: signatureFile,
     UPDATER_TARGETS: rawTargets,
   } = process.env;
   if (
@@ -254,27 +255,35 @@ async function main() {
     { headers },
   );
   const assets = await assetsResponse.json();
-  const signatureNames = selectedBundles
-    .filter((bundle) => bundle.signed !== false)
-    .map((bundle) => `EcoPaste_${version}${bundle.suffix}.sig`);
+  const signedBundles = selectedBundles.filter(
+    (bundle) => bundle.signed !== false,
+  );
   const signatures = {};
 
-  for (const name of signatureNames) {
-    const asset = assets.find((candidate) => candidate.name === name);
-    if (!asset?.url) {
-      const bundle = selectedBundles.find(
-        (candidate) => `EcoPaste_${version}${candidate.suffix}.sig` === name,
+  if (signatureFile) {
+    if (signedBundles.length !== 1) {
+      throw new Error(
+        "UPDATER_SIGNATURE_FILE requires exactly one signed updater target",
       );
-      if (bundle?.optional && !targets?.length) {
-        continue;
-      }
-      throw new Error(`Missing updater signature: ${name}`);
     }
+    const name = `EcoPaste_${version}${signedBundles[0].suffix}.sig`;
+    signatures[name] = await readFile(signatureFile, "utf8");
+  } else {
+    for (const bundle of signedBundles) {
+      const name = `EcoPaste_${version}${bundle.suffix}.sig`;
+      const asset = assets.find((candidate) => candidate.name === name);
+      if (!asset?.url) {
+        if (bundle.optional && !targets?.length) {
+          continue;
+        }
+        throw new Error(`Missing updater signature: ${name}`);
+      }
 
-    const response = await fetchOrThrow(asset.url, {
-      headers: { ...headers, Accept: "application/octet-stream" },
-    });
-    signatures[name] = await response.text();
+      const response = await fetchOrThrow(asset.url, {
+        headers: { ...headers, Accept: "application/octet-stream" },
+      });
+      signatures[name] = await response.text();
+    }
   }
 
   const existingVersions = await fetchExistingVersions(

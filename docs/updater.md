@@ -7,7 +7,7 @@ macOS 和 Windows 使用 Tauri updater，Android 使用内置的更新下载与 
 ## 发布与签名
 
 - 更新清单按端与架构拆分为独立文件（`windows-x86_64.json`、`darwin-aarch64.json`、`darwin-x86_64.json` 及各 `android-<abi>.json`），统一托管在本仓库 GitHub Releases 的滚动频道 `updater`（`releases/download/updater/{{target}}-{{arch}}.json`）。各端构建完成后仅更新对应的清单文件，未参与本次构建或失败的端保持上一版不动。
-- Release CI 准备阶段直接创建公开 Release（不再使用草稿阶段）并并行构建 Windows、macOS（ARM64 / Intel）和 Android 安装包；任一端构建并上传资产完成后，立即由 `scripts/createUpdaterManifest.mjs` 发布该端清单（并校对线上版本防止旧构建覆盖新版本），无需等待其他平台。桌面包须通过 `.sig` 签名校验，Android APK 须通过 SHA-256 摘要校验。
+- Release CI 准备阶段直接创建公开 Release（不再使用草稿阶段）并并行构建 Windows、macOS（ARM64 / Intel）和 Android 安装包；任一端构建并上传资产完成后，立即由 `scripts/createUpdaterManifest.mjs` 读取签名或摘要发布该端清单（并校对线上版本防止旧构建覆盖新版本），不在 Release 页面保留 `.sig` 签名文件。桌面包须通过 `.sig` 签名校验，Android APK 须通过 SHA-256 摘要校验。
 - 更新签名与 macOS 系统代码签名相互独立。CI 使用 GitHub Secret `TAURI_SIGNING_PRIVATE_KEY`；公钥保存在 `src-tauri/tauri.conf.json`。当前更新私钥没有密码，CI 将 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 设为空字符串。
 - 本机私钥位于 `~/.tauri/ecopaste/updater.key`，权限为 `0600`，目录权限为 `0700`。请妥善备份，后续发布复用同一密钥；私钥不得提交到仓库或写入日志。
 - 本地手动打包时，设置 `TAURI_SIGNING_PRIVATE_KEY` 为上述私钥文件路径，并将 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 设为空字符串。本地打包不自动发布 GitHub Release。
