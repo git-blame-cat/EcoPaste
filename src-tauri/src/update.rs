@@ -254,10 +254,11 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
 
     if available_version > current_version && !skipped {
         let sha256 = manifest.sha256.trim().to_owned();
-        anyhow::ensure!(
-            !sha256.is_empty(),
-            "Android update target {target} has no SHA-256 digest"
-        );
+        if sha256.is_empty() {
+            return Err(AppError::Other(anyhow::anyhow!(
+                "Android update target {target} has no SHA-256 digest"
+            )));
+        }
         let apk_path = app.path().app_cache_dir().ok().map(|cache_dir| {
             cache_dir.join(format!(
                 "{ANDROID_UPDATE_FILE_PREFIX}{}.apk",
