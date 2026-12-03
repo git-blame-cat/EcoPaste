@@ -520,6 +520,9 @@ async fn dispatch_peer(
             };
             ecopaste_sync_protocol::limit_sync_response(&mut response, had_more)?;
             write_frame(send, &response).await?;
+            if !items.is_empty() {
+                manager.poke_cloud_watch_path();
+            }
 
             if already_active_conn {
                 if let Err(error) = repository::mark_peer_online(

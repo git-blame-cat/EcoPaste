@@ -185,7 +185,7 @@ async fn available_materialized_file_item(
 
 const MAX_SOURCE_ICON_UPLOADS_PER_BATCH: u16 = 64;
 const LOCAL_SYNC_GC_BATCH_SIZE: u32 = 500;
-const CLOUD_PATH_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(5);
+const CLOUD_PATH_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(2);
 const LAN_PATH_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const CLOUD_STREAM_RECEIVE_WINDOW_BYTES: u32 = 2 * 1024 * 1024;
 const CLOUD_SEND_WINDOW_BYTES: u64 = 4 * 1024 * 1024;

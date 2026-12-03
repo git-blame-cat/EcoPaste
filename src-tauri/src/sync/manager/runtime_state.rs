@@ -60,6 +60,8 @@ pub(super) struct RuntimeCoordinator {
     pub(super) cloud_server_version: RwLock<Option<String>>,
     /// Dedicated low-latency control QUIC connection to Cloud Hub (`CloudSyncItems`, `WatchCloud`).
     pub(super) cloud_connection: RwLock<Option<Connection>>,
+    /// Timestamp (ms) of the last lightweight `CloudHealth` NAT-punch probe triggered by LAN receipt.
+    pub(super) last_cloud_nat_poke_ms: AtomicU64,
     /// Lazy secondary QUIC connection dedicated exclusively to Cloud blob uploads & downloads.
     pub(super) cloud_data_connection: RwLock<Option<Connection>>,
     pub(super) cloud_data_active_transfers: AtomicUsize,
@@ -121,6 +123,7 @@ impl RuntimeCoordinator {
             cloud_path: RwLock::new(ConnectionRoute::default()),
             cloud_server_version: RwLock::new(None),
             cloud_connection: RwLock::new(None),
+            last_cloud_nat_poke_ms: AtomicU64::new(0),
             cloud_data_connection: RwLock::new(None),
             cloud_data_active_transfers: AtomicUsize::new(0),
             cloud_data_last_active_at: RwLock::new(None),

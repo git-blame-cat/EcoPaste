@@ -899,6 +899,7 @@ impl SyncManager {
             // Acknowledge pulled items immediately over the open control link so the peer's WiFi
             // status converges even when it didn't initiate a reciprocal push.
             if !items.is_empty() {
+                self.poke_cloud_watch_path();
                 let mut pulled_acks = Vec::with_capacity(items.len());
                 for record in &items {
                     let level = if record.deleted || record.blob_ids.is_empty() {

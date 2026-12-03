@@ -2,6 +2,7 @@ use super::*;
 
 const PREFERRED_SYNC_PORT_BASE: u16 = 24_000;
 const PREFERRED_SYNC_PORT_SPAN: u16 = 8_000;
+const CLOUD_NAT_POKE_COOLDOWN_MS: u64 = 1_000;
 
 /// Derives a deterministic unprivileged UDP port from this device's EndpointId so restarts
 /// preserve cached LAN `ip:port` routes whenever the device remains on the same subnet.
@@ -370,6 +371,38 @@ impl SyncManager {
             .as_ref()
             .filter(|connection| connection.close_reason().is_none())
             .cloned()
+    }
+
+    /// Sends one lightweight `CloudHealth` probe on the active Cloud control connection when a LAN
+    /// peer delivers new items, immediately reopening short-lived cellular CGNAT UDP mappings so
+    /// Cloud `WatchCloud` confirmations do not stall until the next 5-second QUIC keep-alive.
+    pub(super) fn poke_cloud_watch_path(&self) {
+        let Some(connection) = self.cached_cloud_connection() else {
+            return;
+        };
+        let now_ms = u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0);
+        let last_ms = self
+            .runtime_state
+            .last_cloud_nat_poke_ms
+            .load(Ordering::Acquire);
+        if now_ms.saturating_sub(last_ms) < CLOUD_NAT_POKE_COOLDOWN_MS {
+            return;
+        }
+        if self
+            .runtime_state
+            .last_cloud_nat_poke_ms
+            .compare_exchange(last_ms, now_ms, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                call(&connection, Request::CloudHealth),
+            )
+            .await;
+        });
     }
 
     /// Returns the cached Cloud data connection together with an active transfer guard, atomically
