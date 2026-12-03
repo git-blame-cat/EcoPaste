@@ -1170,6 +1170,23 @@ mod jni_bridge {
         })
     }
 
+    fn read_file_action_result(
+        env: &mut jni::JNIEnv<'_>,
+        result: jni::objects::JValueGen<jni::objects::JObject<'_>>,
+        method: &str,
+    ) -> Result<AndroidFileActionResult> {
+        let result: JString = result
+            .l()
+            .map_err(|e| anyhow!("extract {method} result failed: {e}"))?
+            .into();
+        let json: String = env
+            .get_string(&result)
+            .map_err(|e| anyhow!("read {method} result failed: {e}"))?
+            .into();
+
+        serde_json::from_str(&json).map_err(|e| anyhow!("parse {method} result failed: {e}").into())
+    }
+
     fn file_action(method: &str, path: &std::path::Path) -> Result<AndroidFileActionResult> {
         with_jni_env(|env, context, bridge_class| {
             let path = path
@@ -1186,22 +1203,36 @@ mod jni_bridge {
                     &[JValue::Object(context), JValue::Object(&path_jstr)],
                 )
                 .map_err(|e| anyhow!("call {method} failed: {e}"))?;
-            let result: JString = result
-                .l()
-                .map_err(|e| anyhow!("extract {method} result failed: {e}"))?
-                .into();
-            let json: String = env
-                .get_string(&result)
-                .map_err(|e| anyhow!("read {method} result failed: {e}"))?
-                .into();
-
-            serde_json::from_str(&json)
-                .map_err(|e| anyhow!("parse {method} result failed: {e}").into())
+            read_file_action_result(env, result, method)
         })
     }
 
     pub fn open_clipboard_file(path: &std::path::Path) -> Result<AndroidFileActionResult> {
         file_action("openClipboardFile", path)
+    }
+
+    pub fn open_clipboard_uri(uri: &str, fallback_name: &str) -> Result<AndroidFileActionResult> {
+        with_jni_env(|env, context, bridge_class| {
+            let uri_jstr = env
+                .new_string(uri)
+                .map_err(|e| anyhow!("encode clipboard URI failed: {e}"))?;
+            let fallback_jstr = env
+                .new_string(fallback_name)
+                .map_err(|e| anyhow!("encode clipboard filename failed: {e}"))?;
+            let result = env
+                .call_static_method(
+                    bridge_class,
+                    "openClipboardUri",
+                    "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(context),
+                        JValue::Object(&uri_jstr),
+                        JValue::Object(&fallback_jstr),
+                    ],
+                )
+                .map_err(|e| anyhow!("call openClipboardUri failed: {e}"))?;
+            read_file_action_result(env, result, "openClipboardUri")
+        })
     }
 
     pub fn save_clipboard_file(path: &std::path::Path) -> Result<AndroidFileActionResult> {
@@ -1518,7 +1549,7 @@ mod jni_bridge {
     }
 }
 
-/// Opens one Rust-validated file through Android's system app chooser.
+/// Opens one Rust-validated file through Android's system app chooser or APK installer.
 pub fn open_android_clipboard_file_path(path: &std::path::Path) -> Result<AndroidFileActionResult> {
     #[cfg(target_os = "android")]
     {
@@ -1527,6 +1558,25 @@ pub fn open_android_clipboard_file_path(path: &std::path::Path) -> Result<Androi
     #[cfg(not(target_os = "android"))]
     {
         let _ = path;
+        Ok(AndroidFileActionResult {
+            status: "unavailable".to_owned(),
+            message: String::new(),
+        })
+    }
+}
+
+/// Opens one externally downloaded SAF document URI through Android's system handler or APK installer.
+pub fn open_android_clipboard_uri(
+    uri: &str,
+    fallback_name: &str,
+) -> Result<AndroidFileActionResult> {
+    #[cfg(target_os = "android")]
+    {
+        jni_bridge::open_clipboard_uri(uri, fallback_name)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (uri, fallback_name);
         Ok(AndroidFileActionResult {
             status: "unavailable".to_owned(),
             message: String::new(),

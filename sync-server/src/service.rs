@@ -1511,7 +1511,7 @@ mod tests {
             item_key: item_key_char.to_string().repeat(64),
             expected_hub_rev: 0,
             local_seq: 1,
-            origin_device_id: "device_123456".into(),
+            updated_by_device_id: "device_123456".into(),
             updated_at_ms: 1,
             deleted: false,
             protected: false,

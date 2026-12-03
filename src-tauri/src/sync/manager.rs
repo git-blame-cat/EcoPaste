@@ -653,7 +653,7 @@ enum RemoteDownloadDestination {
 }
 
 struct RemoteDownloadRequest<'a> {
-    origin_device_id: &'a str,
+    content_device_id: &'a str,
     sync_key: &'a str,
     group: &'a GroupSecrets,
     manifests: &'a [BlobManifest],
@@ -2528,10 +2528,15 @@ impl SyncManager {
                     continue;
                 }
             };
+            let display_device_id = if snapshot.content_version.device_id.is_empty() {
+                &record.updated_by_device_id
+            } else {
+                &snapshot.content_version.device_id
+            };
             let device_name = device_names
-                .get(&record.origin_device_id)
+                .get(display_device_id)
                 .cloned()
-                .unwrap_or_else(|| short_device_id(&record.origin_device_id));
+                .unwrap_or_else(|| short_device_id(display_device_id));
             let is_image = snapshot
                 .item
                 .as_ref()
@@ -3721,7 +3726,7 @@ mod tests {
             seq: 1,
             hub_rev: 1,
             item_key: "a".repeat(64),
-            origin_device_id: "device".into(),
+            updated_by_device_id: "device".into(),
             updated_at_ms: 1_700_000_000_000,
             deleted: false,
             protected: false,
@@ -3941,7 +3946,6 @@ mod tests {
             sync_key,
             item_key: Some(item_key),
             item_id: Some("item-1".into()),
-            origin_device_id: Some("dev-a".into()),
             content_identity: None,
             deleted: false,
             protected: true,

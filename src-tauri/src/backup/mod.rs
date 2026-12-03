@@ -2268,7 +2268,7 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO sync_items \
-             (sync_key, item_id, origin, origin_device_id, kind, local_state, remote_file_state, created_at, updated_at) \
+             (sync_key, item_id, origin, updated_by_device_id, kind, local_state, remote_file_state, created_at, updated_at) \
              VALUES ('remote-sync-key', ?, 'remote', ?, 'files', 'metadata', 'expired', ?, ?)",
         )
         .bind("remote-file")

@@ -236,7 +236,7 @@ mod tests {
                     item_key: &item_key,
                     item_id: Some(&item.id),
                     expected_local_seq: local_seq,
-                    origin_device_id: "dev-a",
+                    updated_by_device_id: "dev-a",
                     content_identity: None,
                     group_id: "group-1",
                     snapshot: &snapshot,
@@ -385,7 +385,7 @@ mod tests {
             StoreMergedRemoteItem {
                 sync_key,
                 item_key: &item_key,
-                origin_device_id: "dev-sender",
+                updated_by_device_id: "dev-sender",
                 hub_rev: None,
                 remote_seq: 42,
                 source_target_id: "peer:dev-sender",
@@ -524,7 +524,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -564,7 +564,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq2,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -698,7 +698,7 @@ mod tests {
                     item_key: &item_key,
                     item_id: Some(&item.id),
                     expected_local_seq: local_seq,
-                    origin_device_id: "dev-a",
+                    updated_by_device_id: "dev-a",
                     content_identity: None,
                     group_id: "group-1",
                     snapshot: &snapshot,
@@ -787,7 +787,7 @@ mod tests {
                 StoreMergedRemoteItem {
                     sync_key,
                     item_key: &item_key,
-                    origin_device_id: "dev-b",
+                    updated_by_device_id: "dev-b",
                     hub_rev: (source_target == CLOUD_TARGET).then_some(1),
                     remote_seq: 1,
                     source_target_id: source_target,
@@ -926,7 +926,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-android",
+                updated_by_device_id: "dev-android",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -1063,7 +1063,7 @@ mod tests {
                 item_key: &offline_key,
                 item_id: Some(&offline_share.id),
                 expected_local_seq: offline_seq,
-                origin_device_id: "dev-android",
+                updated_by_device_id: "dev-android",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -1144,7 +1144,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -1292,7 +1292,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -1316,7 +1316,7 @@ mod tests {
             StoreMergedRemoteItem {
                 sync_key: &item.sync_key,
                 item_key: &item_key,
-                origin_device_id: "dev-b",
+                updated_by_device_id: "dev-b",
                 hub_rev: Some(2),
                 remote_seq: 5,
                 source_target_id: "peer:dev-b",
@@ -1344,7 +1344,7 @@ mod tests {
             StoreMergedRemoteItem {
                 sync_key: &item.sync_key,
                 item_key: &item_key,
-                origin_device_id: "dev-b",
+                updated_by_device_id: "dev-b",
                 hub_rev: Some(3),
                 remote_seq: 6,
                 source_target_id: CLOUD_TARGET,
@@ -1378,9 +1378,7 @@ mod tests {
         item.content = "archive.zip".into();
         item.remote_file_state = Some("available".into());
 
-        let upserted = upsert_remote_file_item(&pool, &item, "dev-android")
-            .await
-            .unwrap();
+        let upserted = upsert_remote_file_item(&pool, &item).await.unwrap();
         item.id = upserted.id.clone();
 
         record_external_download_session(
@@ -1474,7 +1472,7 @@ mod tests {
             StoreMergedRemoteItem {
                 sync_key: &remote_text.sync_key,
                 item_key: &item_key,
-                origin_device_id: "dev-b",
+                updated_by_device_id: "dev-b",
                 hub_rev: None,
                 remote_seq: 9,
                 source_target_id: "peer:dev-b",
@@ -1573,7 +1571,7 @@ mod tests {
                 StoreMergedRemoteItem {
                     sync_key,
                     item_key: &item_key,
-                    origin_device_id: "dev-b",
+                    updated_by_device_id: "dev-b",
                     hub_rev: (target == CLOUD_TARGET).then_some(1),
                     remote_seq: 1,
                     source_target_id: target,
@@ -1692,7 +1690,7 @@ mod tests {
             StoreMergedRemoteItem {
                 sync_key,
                 item_key: &item_key,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 hub_rev: None,
                 remote_seq: 1,
                 source_target_id: "peer:dev-a",
@@ -1847,7 +1845,7 @@ mod tests {
                     item_key: &item_key,
                     item_id: Some(&item.id),
                     expected_local_seq: local_seq,
-                    origin_device_id: "dev-a",
+                    updated_by_device_id: "dev-a",
                     content_identity: None,
                     group_id: "group-1",
                     snapshot: &snapshot,
@@ -2016,7 +2014,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: Some("hash-img"),
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -2183,7 +2181,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-peer",
+                updated_by_device_id: "dev-peer",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -2361,7 +2359,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: Some("hash-archive"),
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -2480,7 +2478,7 @@ mod tests {
                 item_key: &lan_item_key,
                 item_id: Some(&defer_item.id),
                 expected_local_seq: lan_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: Some("hash-lan"),
                 group_id: "group-1",
                 snapshot: &lan_snapshot,
@@ -2527,7 +2525,7 @@ mod tests {
                 item_key: &meta_item_key,
                 item_id: Some(&meta_item.id),
                 expected_local_seq: meta_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: Some("hash-meta"),
                 group_id: "group-1",
                 snapshot: &lan_snapshot,
@@ -2740,7 +2738,7 @@ mod tests {
                     item_key: &item_key,
                     item_id: Some(&item.id),
                     expected_local_seq: seq,
-                    origin_device_id: "dev-a",
+                    updated_by_device_id: "dev-a",
                     content_identity: None,
                     group_id: "group-1",
                     snapshot: &snapshot,
@@ -2892,7 +2890,7 @@ mod tests {
                     item_key: &item_key,
                     item_id: Some(&item.id),
                     expected_local_seq: seq,
-                    origin_device_id: "dev-a",
+                    updated_by_device_id: "dev-a",
                     content_identity: None,
                     group_id: "group-1",
                     snapshot: &snapshot,
@@ -2930,9 +2928,7 @@ mod tests {
         item.content = "big.bin".to_owned();
         item.size = Some(99 * 1024 * 1024);
         item.remote_file_state = Some("available".to_owned());
-        let upserted = upsert_remote_file_item(&pool, &item, "dev-phone")
-            .await
-            .unwrap();
+        let upserted = upsert_remote_file_item(&pool, &item).await.unwrap();
         item.id = upserted.id.clone();
 
         let item_key = crypto::derive_item_key(&key, &item.sync_key);
@@ -2989,7 +2985,7 @@ mod tests {
             StoreMergedRemoteItem {
                 sync_key: &item.sync_key,
                 item_key: &item_key,
-                origin_device_id: "dev-phone",
+                updated_by_device_id: "dev-phone",
                 hub_rev: Some(1),
                 remote_seq: 1,
                 source_target_id: "peer:dev-phone",
@@ -3137,7 +3133,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: Some(&item.id),
                 expected_local_seq: local_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -3203,7 +3199,7 @@ mod tests {
                 item_key: &item_key,
                 item_id: None,
                 expected_local_seq: del_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -3341,7 +3337,7 @@ mod tests {
                 item_key: &img_key,
                 item_id: Some(&img.id),
                 expected_local_seq: img_seq,
-                origin_device_id: "dev-a",
+                updated_by_device_id: "dev-a",
                 content_identity: None,
                 group_id: "group-1",
                 snapshot: &snapshot,
@@ -3421,7 +3417,7 @@ mod tests {
                     item_key: &item_key,
                     item_id: Some(&item.id),
                     expected_local_seq: seq,
-                    origin_device_id: "dev-a",
+                    updated_by_device_id: "dev-a",
                     content_identity: None,
                     group_id: "group-1",
                     snapshot: &snapshot,

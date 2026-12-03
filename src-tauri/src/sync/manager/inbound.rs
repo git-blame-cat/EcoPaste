@@ -82,7 +82,7 @@ impl AttachmentQuotaInspector {
 
 struct RemotePayloadInput<'a> {
     item_key: &'a str,
-    origin_device_id: &'a str,
+    updated_by_device_id: &'a str,
     hub_rev: Option<u64>,
     remote_seq: u64,
     deleted: bool,
@@ -155,7 +155,7 @@ impl SyncManager {
         removed_peers: &HashSet<String>,
         input: RemotePayloadInput<'_>,
     ) -> Result<Option<(SyncedItemSnapshot, bool, bool, bool)>> {
-        if removed_peers.contains(input.origin_device_id) {
+        if removed_peers.contains(input.updated_by_device_id) {
             return Ok(None);
         }
         let remote_snapshot = match crypto::decrypt_item_snapshot(
@@ -272,7 +272,7 @@ impl SyncManager {
             repository::StoreMergedRemoteItem {
                 sync_key: &sync_key,
                 item_key: input.item_key,
-                origin_device_id: input.origin_device_id,
+                updated_by_device_id: input.updated_by_device_id,
                 hub_rev: input.hub_rev,
                 remote_seq: input.remote_seq,
                 source_target_id,
@@ -326,7 +326,7 @@ impl SyncManager {
                     &removed_peers,
                     RemotePayloadInput {
                         item_key: &record.item_key,
-                        origin_device_id: &record.origin_device_id,
+                        updated_by_device_id: &record.updated_by_device_id,
                         hub_rev: is_cloud.then_some(record.hub_rev),
                         remote_seq: if is_cloud { 0 } else { record.seq },
                         deleted: record.deleted,
@@ -383,7 +383,7 @@ impl SyncManager {
                     &removed_peers,
                     RemotePayloadInput {
                         item_key: &write.item_key,
-                        origin_device_id: &write.origin_device_id,
+                        updated_by_device_id: &write.updated_by_device_id,
                         hub_rev: None,
                         remote_seq: write.local_seq,
                         deleted: write.deleted,
@@ -834,14 +834,8 @@ impl SyncManager {
                             }
 
                             // Always materialize or refresh the remote file metadata card immediately.
-                            let origin_device_id = meta.origin_device_id.as_deref().unwrap_or("");
                             let (card_id, card_item, deduplicated) = self
-                                .apply_remote_file_metadata_snapshot(
-                                    pool,
-                                    &snapshot,
-                                    origin_device_id,
-                                    group,
-                                )
+                                .apply_remote_file_metadata_snapshot(pool, &snapshot, group)
                                 .await?;
                             if !card_id.is_empty() {
                                 self.emit_clipboard_item_updated(&card_item, deduplicated);
@@ -1339,7 +1333,7 @@ impl SyncManager {
         }
     }
 
-    fn emit_clipboard_item_updated(&self, item: &ClipboardItem, deduplicated: bool) {
+    pub(super) fn emit_clipboard_item_updated(&self, item: &ClipboardItem, deduplicated: bool) {
         if let Err(error) = self.app.emit(
             crate::clipboard::CLIPBOARD_UPDATED_EVENT,
             serde_json::json!({
@@ -1457,7 +1451,6 @@ impl SyncManager {
         &self,
         pool: &SqlitePool,
         snapshot: &SyncedItemSnapshot,
-        origin_device_id: &str,
         group: &GroupSecrets,
     ) -> Result<(String, ClipboardItem, bool)> {
         let synced = snapshot
@@ -1554,7 +1547,7 @@ impl SyncManager {
             color_preview: None,
             display_created_at: String::new(),
         };
-        let result = db::items::upsert_remote_file_item(pool, &item, origin_device_id).await?;
+        let result = db::items::upsert_remote_file_item(pool, &item).await?;
         item.id.clone_from(&result.id);
         if let Some(materialized) = db::items::find_item_by_id(pool, &result.id).await? {
             item = materialized;

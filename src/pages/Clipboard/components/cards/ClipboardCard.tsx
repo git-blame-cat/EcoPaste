@@ -296,7 +296,11 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
           : "h-full",
         isSelected && !isMob ? null : "hover:shadow-md",
       )}
-      draggable={!isMob && !item.remoteFileState && !importing}
+      draggable={
+        !isMob &&
+        (!item.remoteFileState || syncStatus?.localState === "external") &&
+        !importing
+      }
       onAuxClick={handleAuxClick}
       onClick={handleClick}
       onContextMenu={handleContextMenu}

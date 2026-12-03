@@ -18,7 +18,7 @@ pub use manager::SyncManager;
 pub(crate) use manager::{LEGACY_SYNC_BLOB_DIR, SYNC_STAGING_DIR};
 pub use model::{
     CloudDeviceDirectory, CloudRecordPage, IncomingJoinRequest, NearbyJoinAttempt, NearbySyncSpace,
-    SyncItemStatus, SyncPairingPreview, SyncStatus, SyncTarget,
+    SyncItemStatus, SyncLocalContentState, SyncPairingPreview, SyncStatus, SyncTarget,
 };
 pub use progress::{TransferRoute, TransferTask};
 #[cfg(target_os = "android")]

@@ -7,6 +7,7 @@ import type { ClipboardItem, FileEntry } from "@/types/clipboard";
 
 interface AndroidFileDetailsDrawerProps {
   busyKey: string | null;
+  downloadedExternally?: boolean;
   entries: FileEntry[];
   item: ClipboardItem | null;
   onClose: () => void;
@@ -16,7 +17,15 @@ interface AndroidFileDetailsDrawerProps {
 
 /** Android multi-file details with explicit per-file open and export actions. */
 const AndroidFileDetailsDrawer: FC<AndroidFileDetailsDrawerProps> = (props) => {
-  const { busyKey, entries, item, onClose, onOpen, onSave } = props;
+  const {
+    busyKey,
+    downloadedExternally = false,
+    entries,
+    item,
+    onClose,
+    onOpen,
+    onSave,
+  } = props;
   const { t } = useTranslation("clipboard");
 
   function handleOpen(index: number) {
@@ -45,7 +54,10 @@ const AndroidFileDetailsDrawer: FC<AndroidFileDetailsDrawerProps> = (props) => {
     >
       <div className="flex flex-col gap-2">
         {entries.map((entry, index) => {
-          const disabled = !entry.exists || entry.isDir;
+          const canOpen =
+            !entry.isDir && (entry.exists || downloadedExternally);
+          const openDisabled = !canOpen;
+          const saveDisabled = !entry.exists || entry.isDir;
           const openKey = item ? `open:${item.id}:${index}` : "";
           const saveKey = item ? `save:${item.id}:${index}` : "";
 
@@ -56,11 +68,11 @@ const AndroidFileDetailsDrawer: FC<AndroidFileDetailsDrawerProps> = (props) => {
             >
               <button
                 className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-not-allowed"
-                disabled={disabled || busyKey !== null}
+                disabled={openDisabled || busyKey !== null}
                 onClick={() => {
                   handleOpen(index);
                 }}
-                title={disabled ? void 0 : t("fileAccess.open")}
+                title={openDisabled ? void 0 : t("fileAccess.open")}
                 type="button"
               >
                 <AssetImage className="size-8 shrink-0" src={entry.iconPath} />
@@ -73,13 +85,15 @@ const AndroidFileDetailsDrawer: FC<AndroidFileDetailsDrawerProps> = (props) => {
                       ? t("fileAccess.directoryHint")
                       : entry.exists
                         ? entry.path
-                        : t("fileAccess.missing")}
+                        : downloadedExternally
+                          ? t("remoteFile.downloadedExternally")
+                          : t("fileAccess.missing")}
                   </div>
                 </div>
               </button>
               <Button
                 aria-label={t("fileAccess.open")}
-                disabled={disabled || busyKey !== null}
+                disabled={openDisabled || busyKey !== null}
                 icon={<i className="i-lucide:external-link size-4" />}
                 loading={busyKey === openKey}
                 onClick={() => {
@@ -91,7 +105,7 @@ const AndroidFileDetailsDrawer: FC<AndroidFileDetailsDrawerProps> = (props) => {
               />
               <Button
                 aria-label={t("fileAccess.saveAs")}
-                disabled={disabled || busyKey !== null}
+                disabled={saveDisabled || busyKey !== null}
                 icon={<i className="i-lucide:download size-4" />}
                 loading={busyKey === saveKey}
                 onClick={() => {

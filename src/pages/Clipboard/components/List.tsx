@@ -47,7 +47,10 @@ import {
 } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
-import { hasActiveClipboardItemDownload } from "@/stores/clipboardItemActivity";
+import {
+  getClipboardItemActivity,
+  hasActiveClipboardItemDownload,
+} from "@/stores/clipboardItemActivity";
 import {
   type ClipboardItemLocationRequest,
   clipboardItemLocationState,
@@ -131,8 +134,18 @@ const List: FC<ListProps> = (props) => {
     useState<ClipboardItem | null>(null);
   const [fileDetailsEntries, setFileDetailsEntries] = useState<FileEntry[]>([]);
   const [fileActionKey, setFileActionKey] = useState<string | null>(null);
+  function isDownloadedExternally(itemId: string) {
+    return (
+      getClipboardItemActivity(itemId).syncStatus?.localState === "external"
+    );
+  }
+
+  function shouldInterceptForRemoteDownload(item: ClipboardItem) {
+    return Boolean(item.remoteFileState) && !isDownloadedExternally(item.id);
+  }
+
   function requestRemoteFileDownload(item: ClipboardItem) {
-    if (!item.remoteFileState) return false;
+    if (!shouldInterceptForRemoteDownload(item)) return false;
     const activeDownload = hasActiveClipboardItemDownload(item.id);
     if (item.remoteFileState === "available" && !activeDownload) {
       void downloadRemoteFiles(item.id);
@@ -1066,7 +1079,7 @@ const List: FC<ListProps> = (props) => {
       const activeItem = getActiveItem();
 
       if (!activeItem) return;
-      if (activeItem.remoteFileState) return;
+      if (shouldInterceptForRemoteDownload(activeItem)) return;
 
       if (previewSession?.itemId === activeItem.id)
         closePreview("shortcutCopy");
@@ -1274,7 +1287,15 @@ const List: FC<ListProps> = (props) => {
   }
 
   function handleMobileItemSave(item: ClipboardItem) {
-    if (requestRemoteFileDownload(item)) return;
+    if (item.remoteFileState) {
+      if (
+        item.remoteFileState === "available" &&
+        !hasActiveClipboardItemDownload(item.id)
+      ) {
+        void downloadRemoteFiles(item.id);
+      }
+      return;
+    }
     if (item.kind === "image") {
       void handleSaveAndroidFile(item, 0);
       return;
@@ -1422,6 +1443,11 @@ const List: FC<ListProps> = (props) => {
       />
       <AndroidFileDetailsDrawer
         busyKey={fileActionKey}
+        downloadedExternally={
+          fileDetailsTarget !== null &&
+          getClipboardItemActivity(fileDetailsTarget.id).syncStatus
+            ?.localState === "external"
+        }
         entries={fileDetailsEntries}
         item={fileDetailsTarget}
         onClose={handleCloseFileDetails}
@@ -1530,7 +1556,7 @@ const List: FC<ListProps> = (props) => {
     };
 
     const handleMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (item.remoteFileState) {
+      if (shouldInterceptForRemoteDownload(item)) {
         if (event.button === 1) event.preventDefault();
         if (event.button === 0) {
           setSelectedId(item.id);
@@ -1606,7 +1632,7 @@ const List: FC<ListProps> = (props) => {
     };
 
     const handleDoubleClick = () => {
-      if (item.remoteFileState) return;
+      if (shouldInterceptForRemoteDownload(item)) return;
       if (autoPaste === "doubleClickPaste") {
         closePreview("doubleClickPaste");
         pasteClipboardItem(item.id, false);

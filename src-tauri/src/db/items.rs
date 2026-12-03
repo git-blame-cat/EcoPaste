@@ -234,7 +234,6 @@ pub async fn upsert_synced_item(pool: &SqlitePool, item: &ClipboardItem) -> Resu
 pub async fn upsert_remote_file_item(
     pool: &SqlitePool,
     item: &ClipboardItem,
-    origin_device_id: &str,
 ) -> Result<UpsertResult> {
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -262,12 +261,11 @@ pub async fn upsert_remote_file_item(
     sqlx::query(
         r#"
         INSERT INTO sync_items (
-            sync_key, item_id, origin, origin_device_id, kind, cloud_blob_policy,
+            sync_key, item_id, origin, kind, cloud_blob_policy,
             local_state, remote_file_state, created_at, updated_at
-        ) VALUES (?, ?, 'remote', ?, 'files', 'defer', 'metadata', 'available', ?, ?)
+        ) VALUES (?, ?, 'remote', 'files', 'defer', 'metadata', 'available', ?, ?)
         ON CONFLICT(sync_key) DO UPDATE SET
             item_id = excluded.item_id,
-            origin_device_id = COALESCE(excluded.origin_device_id, sync_items.origin_device_id),
             local_state = 'metadata',
             remote_file_state = 'available',
             updated_at = excluded.updated_at
@@ -275,7 +273,6 @@ pub async fn upsert_remote_file_item(
     )
     .bind(&item.sync_key)
     .bind(&id)
-    .bind(origin_device_id)
     .bind(now)
     .bind(now)
     .execute(&mut *transaction)
@@ -1798,9 +1795,7 @@ mod tests {
         remote.content_hash = remote.sync_key.clone();
         remote.size = Some(10);
 
-        let inserted = upsert_remote_file_item(&pool, &remote, "origin")
-            .await
-            .unwrap();
+        let inserted = upsert_remote_file_item(&pool, &remote).await.unwrap();
         assert_eq!(inserted.id, "remote");
         assert_eq!(
             find_item_by_id(&pool, "remote")
@@ -1840,9 +1835,7 @@ mod tests {
         remote.id = "remote".into();
         remote.content = "large.bin".into();
         remote.content_hash = content_hash(remote.kind, &remote.content);
-        let result = upsert_remote_file_item(&pool, &remote, "origin")
-            .await
-            .unwrap();
+        let result = upsert_remote_file_item(&pool, &remote).await.unwrap();
         let stored = find_item_by_id(&pool, &local.id).await.unwrap().unwrap();
 
         assert_eq!(result.id, local.id);
@@ -1890,9 +1883,7 @@ mod tests {
         remote.content_hash = remote.sync_key.clone();
         remote.size = Some(10);
         remote.file_types = Some("f".into());
-        upsert_remote_file_item(&pool, &remote, "origin")
-            .await
-            .unwrap();
+        upsert_remote_file_item(&pool, &remote).await.unwrap();
 
         let mut refreshed = remote.clone();
         refreshed.source_revision = "new-revision".into();
@@ -1902,9 +1893,7 @@ mod tests {
         refreshed.updated_at = remote.updated_at + chrono::Duration::seconds(1);
         refreshed.size = Some(20);
         refreshed.file_types = Some("d".into());
-        upsert_remote_file_item(&pool, &refreshed, "origin")
-            .await
-            .unwrap();
+        upsert_remote_file_item(&pool, &refreshed).await.unwrap();
 
         let stored = find_item_by_id(&pool, &remote.id).await.unwrap().unwrap();
         assert_eq!(stored.size, refreshed.size);

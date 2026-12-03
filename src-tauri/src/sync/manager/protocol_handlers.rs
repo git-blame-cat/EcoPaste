@@ -920,7 +920,7 @@ mod tests {
             seq,
             hub_rev: 0,
             item_key: format!("key-{seq}"),
-            origin_device_id: "dev-a".to_owned(),
+            updated_by_device_id: "dev-a".to_owned(),
             updated_at_ms: 1_700_000_000,
             deleted: false,
             protected: false,

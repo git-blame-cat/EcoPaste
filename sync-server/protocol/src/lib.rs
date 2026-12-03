@@ -1,4 +1,4 @@
-//! EcoPaste sync wire protocol (Per-Item State v33).
+//! EcoPaste sync wire protocol (Per-Item State v34).
 //!
 //! The cloud service only handles encrypted item snapshots and blob payloads.
 //! Clipboard plaintext and the group content key never cross this boundary.
@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 mod batch_tests;
 
 pub const ALPN: &[u8] = b"ecopaste/sync/2";
-pub const PROTOCOL_VERSION: u16 = 33;
+pub const PROTOCOL_VERSION: u16 = 34;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ITEMS_PER_BATCH: u16 = 256;
 /// Maximum encrypted size of a single image attachment carried inline on LAN `SyncItems`.
@@ -198,7 +198,7 @@ pub struct SyncItemWrite {
     #[n(2)]
     pub local_seq: u64,
     #[n(3)]
-    pub origin_device_id: String,
+    pub updated_by_device_id: String,
     #[n(4)]
     pub updated_at_ms: i64,
     /// Marks a deletion tombstone. Hub clears referenced blobs and retains the compact row.
@@ -235,7 +235,7 @@ pub struct SyncItemRecord {
     #[n(2)]
     pub item_key: String,
     #[n(3)]
-    pub origin_device_id: String,
+    pub updated_by_device_id: String,
     #[n(4)]
     pub updated_at_ms: i64,
     #[n(5)]
@@ -909,7 +909,7 @@ mod tests {
                 item_key: "a".repeat(64),
                 expected_hub_rev: 2,
                 local_seq: 9,
-                origin_device_id: "device_123".into(),
+                updated_by_device_id: "device_123".into(),
                 updated_at_ms: 1_700_000_000_000,
                 deleted: false,
                 protected: true,
@@ -928,7 +928,7 @@ mod tests {
         let decoded: Request = read_frame(&mut server).await.unwrap();
 
         assert_eq!(decoded, request);
-        assert_eq!(PROTOCOL_VERSION, 33);
+        assert_eq!(PROTOCOL_VERSION, 34);
     }
 
     #[tokio::test]

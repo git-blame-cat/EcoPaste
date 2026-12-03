@@ -450,7 +450,7 @@ impl Repository {
 
         for write in writes {
             validate_blob_id(&write.item_key)?;
-            validate_identifier("origin_device_id", &write.origin_device_id)?;
+            validate_identifier("updated_by_device_id", &write.updated_by_device_id)?;
             if write.nonce.len() != 24 || write.ciphertext.is_empty() {
                 bail!("invalid encrypted item snapshot");
             }
@@ -518,14 +518,14 @@ impl Repository {
                     sqlx::query(
                         r#"
                         UPDATE items
-                        SET seq = ?, hub_rev = ?, origin_device_id = ?, updated_at_ms = ?,
+                        SET seq = ?, hub_rev = ?, updated_by_device_id = ?, updated_at_ms = ?,
                             received_at_ms = ?, deleted = ?, protected = ?, nonce = ?, ciphertext = ?
                         WHERE group_id = ? AND item_key = ?
                         "#,
                     )
                     .bind(i64::try_from(next_seq).context("group seq exceeds i64")?)
                     .bind(i64::try_from(new_hub_rev).context("item hub_rev exceeds i64")?)
-                    .bind(&write.origin_device_id)
+                    .bind(&write.updated_by_device_id)
                     .bind(write.updated_at_ms)
                     .bind(now)
                     .bind(i64::from(write.deleted))
@@ -557,7 +557,7 @@ impl Repository {
                     sqlx::query(
                         r#"
                         INSERT INTO items (
-                            group_id, item_key, seq, hub_rev, origin_device_id,
+                            group_id, item_key, seq, hub_rev, updated_by_device_id,
                             updated_at_ms, received_at_ms, deleted, protected, nonce, ciphertext
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         "#,
@@ -566,7 +566,7 @@ impl Repository {
                     .bind(&write.item_key)
                     .bind(i64::try_from(next_seq).context("group seq exceeds i64")?)
                     .bind(i64::try_from(new_hub_rev).context("item hub_rev exceeds i64")?)
-                    .bind(&write.origin_device_id)
+                    .bind(&write.updated_by_device_id)
                     .bind(write.updated_at_ms)
                     .bind(now)
                     .bind(i64::from(write.deleted))
@@ -681,7 +681,7 @@ impl Repository {
         let fetch_limit = i64::from(limit) + 1;
         let rows = sqlx::query(
             r#"
-            SELECT seq, hub_rev, item_key, origin_device_id, updated_at_ms,
+            SELECT seq, hub_rev, item_key, updated_by_device_id, updated_at_ms,
                    deleted, protected, nonce, ciphertext
             FROM items
             WHERE group_id = ?
@@ -732,7 +732,7 @@ impl Repository {
         let mut transaction = self.pool.begin().await.context("begin active items page")?;
         let rows = sqlx::query(
             r#"
-            SELECT seq, hub_rev, item_key, origin_device_id, updated_at_ms,
+            SELECT seq, hub_rev, item_key, updated_by_device_id, updated_at_ms,
                    deleted, protected, nonce, ciphertext
             FROM items
             WHERE group_id = ?
@@ -1345,7 +1345,7 @@ async fn load_items_by_keys(
         return Ok(Vec::new());
     }
     let mut query = sqlx::QueryBuilder::new(
-        "SELECT seq, hub_rev, item_key, origin_device_id, updated_at_ms, \
+        "SELECT seq, hub_rev, item_key, updated_by_device_id, updated_at_ms, \
                 deleted, protected, nonce, ciphertext \
          FROM items WHERE group_id = ",
     );
@@ -1472,7 +1472,7 @@ fn sync_item_record_from_row(row: sqlx::sqlite::SqliteRow) -> Result<SyncItemRec
         seq: u64::try_from(seq).context("negative item seq")?,
         hub_rev: u64::try_from(hub_rev).context("negative item hub_rev")?,
         item_key: row.try_get("item_key")?,
-        origin_device_id: row.try_get("origin_device_id")?,
+        updated_by_device_id: row.try_get("updated_by_device_id")?,
         updated_at_ms: row.try_get("updated_at_ms")?,
         deleted: row.try_get::<i64, _>("deleted")? != 0,
         protected: row.try_get::<i64, _>("protected")? != 0,
@@ -1540,7 +1540,7 @@ mod tests {
             item_key: item_key_char.to_string().repeat(64),
             expected_hub_rev,
             local_seq: 1,
-            origin_device_id: "device_123456".into(),
+            updated_by_device_id: "device_123456".into(),
             updated_at_ms,
             deleted: false,
             protected: false,

@@ -53,7 +53,11 @@ impl SyncManager {
         }
 
         let settings = self.app.state::<SettingsStore>().snapshot().sync;
-        let origin_device_id = meta.origin_device_id.clone().unwrap_or_default();
+        let content_device_id = if snapshot.content_version.device_id.is_empty() {
+            meta.content_version.device_id.clone()
+        } else {
+            snapshot.content_version.device_id.clone()
+        };
         let cloud_enabled = settings.cloud_enabled && server_is_configured(&settings);
         let online_peers = if settings.lan_enabled {
             self.runtime_state.online_lan_peer_ids()
@@ -73,11 +77,11 @@ impl SyncManager {
         .context("远端文件状态不存在")?;
         let cloud_content_available =
             status.cloud.availability == SyncContentAvailability::Complete;
-        let active_lan_connection = self.cached_lan_connection(&origin_device_id).is_some();
-        let discovered_origin = repository::list_peers(&pool)
+        let active_lan_connection = self.cached_lan_connection(&content_device_id).is_some();
+        let discovered_source = repository::list_peers(&pool)
             .await?
             .into_iter()
-            .find(|peer| peer.announcement.device_id == origin_device_id)
+            .find(|peer| peer.announcement.device_id == content_device_id)
             .is_some_and(|peer| peer_endpoint_addr(&peer.announcement).is_ok());
         let route = preferred_route.unwrap_or_else(|| {
             if settings.lan_enabled && active_lan_connection {
@@ -85,7 +89,7 @@ impl SyncManager {
             } else if cloud_content_available && server_is_configured(&settings) {
                 super::super::progress::TransferRoute::Cloud
             } else if settings.lan_enabled
-                && (discovered_origin || !server_is_configured(&settings))
+                && (discovered_source || !server_is_configured(&settings))
             {
                 super::super::progress::TransferRoute::Lan
             } else {
@@ -125,7 +129,7 @@ impl SyncManager {
         }
         let use_lan = route == super::super::progress::TransferRoute::Lan;
         let target = if use_lan {
-            origin_device_id.clone()
+            content_device_id.clone()
         } else {
             CLOUD_TARGET.to_owned()
         };
@@ -157,6 +161,7 @@ impl SyncManager {
         let cleanup_task_id = task.id.clone();
         let sync_key = meta.sync_key.clone();
         let item_key_owned = item_key.to_owned();
+        let refresh_item_id = item_id.clone();
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
             let _claim = claim;
@@ -164,7 +169,7 @@ impl SyncManager {
             let result = manager
                 .run_remote_file_download(
                     RemoteDownloadRequest {
-                        origin_device_id: &origin_device_id,
+                        content_device_id: &content_device_id,
                         sync_key: &sync_key,
                         group: &group,
                         manifests: &manifests,
@@ -200,6 +205,11 @@ impl SyncManager {
                     }
                     handle.completed(total_bytes);
                     manager.emit_updated();
+                    if let Ok(Some(card_item)) =
+                        db::items::find_item_by_id(&pool, &refresh_item_id).await
+                    {
+                        manager.emit_clipboard_item_updated(&card_item, true);
+                    }
                     #[cfg(target_os = "android")]
                     crate::commands::android::notify_overlay_clipboard_changed();
                     let ack_manager = manager.clone();
@@ -307,7 +317,7 @@ impl SyncManager {
         transferred: &AtomicU64,
     ) -> Result<RemoteFileDownloadResult> {
         let RemoteDownloadRequest {
-            origin_device_id,
+            content_device_id,
             sync_key,
             group,
             manifests,
@@ -316,11 +326,11 @@ impl SyncManager {
         } = request;
         handle.connecting();
         let (mut active_route, mut connection, mut _cloud_data_activity) =
-            match self.remote_file_connection(origin_device_id, route).await {
+            match self.remote_file_connection(content_device_id, route).await {
                 Ok((connection, guard)) => (route, connection, guard),
                 Err(error) => {
                     let Some(fallback) = self
-                        .fallback_remote_file_connection(origin_device_id, route, handle, 0)
+                        .fallback_remote_file_connection(content_device_id, route, handle, 0)
                         .await?
                     else {
                         return Err(error);
@@ -387,7 +397,7 @@ impl SyncManager {
                                 transferred.store(completed_bytes, Ordering::Release);
                                 let Some((fallback_route, fallback_connection, fallback_guard)) =
                                     self.fallback_remote_file_connection(
-                                        origin_device_id,
+                                        content_device_id,
                                         active_route,
                                         handle,
                                         completed_bytes,
@@ -478,7 +488,7 @@ impl SyncManager {
                                 transferred.store(completed_bytes, Ordering::Release);
                                 let Some((fallback_route, fallback_connection, fallback_guard)) =
                                     self.fallback_remote_file_connection(
-                                        origin_device_id,
+                                        content_device_id,
                                         active_route,
                                         handle,
                                         completed_bytes,
@@ -594,7 +604,7 @@ impl SyncManager {
     /// Tries the other configured transport while keeping one logical download task.
     async fn fallback_remote_file_connection<'a>(
         self: &'a Arc<Self>,
-        origin_device_id: &str,
+        content_device_id: &str,
         failed_route: super::super::progress::TransferRoute,
         handle: &super::super::progress::TransferHandle,
         transferred_bytes: u64,
@@ -619,12 +629,12 @@ impl SyncManager {
             _ => return Ok(None),
         };
         let target = match fallback_route {
-            super::super::progress::TransferRoute::Lan => origin_device_id.to_owned(),
+            super::super::progress::TransferRoute::Lan => content_device_id.to_owned(),
             super::super::progress::TransferRoute::Cloud => CLOUD_TARGET.to_owned(),
         };
         handle.reroute(fallback_route, target, transferred_bytes);
         let (connection, guard) = self
-            .remote_file_connection(origin_device_id, fallback_route)
+            .remote_file_connection(content_device_id, fallback_route)
             .await?;
         if handle.canceled() {
             bail!("transfer canceled");
@@ -634,7 +644,7 @@ impl SyncManager {
 
     async fn remote_file_connection<'a>(
         self: &'a Arc<Self>,
-        origin_device_id: &str,
+        content_device_id: &str,
         route: super::super::progress::TransferRoute,
     ) -> Result<(
         Connection,
@@ -658,26 +668,26 @@ impl SyncManager {
         let peer = repository::list_peers(&pool)
             .await?
             .into_iter()
-            .find(|peer| peer.announcement.device_id == origin_device_id)
+            .find(|peer| peer.announcement.device_id == content_device_id)
             .context("来源设备当前不可达")?;
         let address = peer_endpoint_addr(&peer.announcement)?;
-        if let Some(control) = self.cached_lan_connection(origin_device_id) {
+        if let Some(control) = self.cached_lan_connection(content_device_id) {
             if lan_connection_matches_discovery(&control, &address) {
                 return Ok((
-                    self.lan_data_connection_or_fallback(&settings, origin_device_id, &control)
+                    self.lan_data_connection_or_fallback(&settings, content_device_id, &control)
                         .await,
                     None,
                 ));
             }
-            self.invalidate_lan_connection(origin_device_id, control.stable_id());
+            self.invalidate_lan_connection(content_device_id, control.stable_id());
             control.close(0_u32.into(), b"LAN route no longer discovered");
         }
         let endpoint = self.ensure_endpoint(&settings).await?;
         let connection = connect_peer(&endpoint, address, Duration::from_secs(8)).await?;
         super::protocol_handlers::spawn_peer_connection_service(self.clone(), connection.clone());
-        self.store_lan_connection(origin_device_id, connection.clone());
+        self.store_lan_connection(content_device_id, connection.clone());
         Ok((
-            self.lan_data_connection_or_fallback(&settings, origin_device_id, &connection)
+            self.lan_data_connection_or_fallback(&settings, content_device_id, &connection)
                 .await,
             None,
         ))

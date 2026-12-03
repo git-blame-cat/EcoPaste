@@ -248,7 +248,7 @@ pub async fn save_clipboard_image_to_file(
         .ok_or_else(|| AppError::Clipboard("save path is not valid utf-8".to_owned()))
 }
 
-/// Opens an Android image or file record through the system app chooser.
+/// Opens an Android image or file record (including externally downloaded SAF URIs) via system handler or APK installer.
 #[tauri::command]
 pub async fn open_android_clipboard_file(
     app: AppHandle,
@@ -258,8 +258,7 @@ pub async fn open_android_clipboard_file(
     index: usize,
 ) -> Result<()> {
     log_android_file_action("rust.open.request", format!("id={id} index={index}"));
-    let path = android_clipboard_file_path(&app, &db, &store, "open", &id, index).await?;
-    let result = crate::commands::android::open_android_clipboard_file_path(&path)?;
+    let result = resolve_and_open_android_clipboard_file(&app, &db, &store, &id, index).await?;
     log_android_file_action(
         "rust.open.result",
         format!("status={} message={}", result.status, result.message),
@@ -282,6 +281,92 @@ pub async fn open_android_clipboard_file(
             ))
         }
     }
+}
+
+async fn resolve_and_open_android_clipboard_file(
+    app: &AppHandle,
+    db: &State<'_, DatabaseState>,
+    image_store: &ImageStore,
+    id: &str,
+    index: usize,
+) -> Result<crate::commands::android::AndroidFileActionResult> {
+    let pool = db.pool().await;
+    let item = find_android_clipboard_item(app, &pool, "open", id).await?;
+    if item.kind == ClipboardKind::Files && item.remote_file_state.is_some() {
+        let sessions = crate::sync::repository::external_download_sessions(
+            &pool,
+            std::slice::from_ref(&item.id),
+        )
+        .await?;
+        let Some(target) = sessions
+            .into_iter()
+            .next()
+            .and_then(|session| session.targets.into_iter().nth(index))
+        else {
+            return Err(android_file_error(
+                app,
+                crate::i18n::commands::Key::AndroidFileMissing,
+            ));
+        };
+        if target.is_directory {
+            return Err(android_file_error(
+                app,
+                crate::i18n::commands::Key::AndroidDirectoryUnsupported,
+            ));
+        }
+        let fallback_name = item
+            .content
+            .lines()
+            .filter(|value| !value.is_empty())
+            .nth(index)
+            .unwrap_or("");
+        return match target.destination_kind.as_str() {
+            "uri" => {
+                let destination = target.destination;
+                let fallback = fallback_name.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    crate::commands::android::open_android_clipboard_uri(&destination, &fallback)
+                })
+                .await
+                .map_err(|error| {
+                    AppError::Clipboard(format!("open Android URI task failed: {error}"))
+                })?
+            }
+            "path" => {
+                let path = PathBuf::from(&target.destination);
+                if path.is_dir() {
+                    return Err(android_file_error(
+                        app,
+                        crate::i18n::commands::Key::AndroidDirectoryUnsupported,
+                    ));
+                }
+                if !path.is_file() {
+                    return Err(android_file_error(
+                        app,
+                        crate::i18n::commands::Key::AndroidFileMissing,
+                    ));
+                }
+                tokio::task::spawn_blocking(move || {
+                    crate::commands::android::open_android_clipboard_file_path(&path)
+                })
+                .await
+                .map_err(|error| {
+                    AppError::Clipboard(format!("open Android file task failed: {error}"))
+                })?
+            }
+            _ => Err(android_file_error(
+                app,
+                crate::i18n::commands::Key::AndroidFileOpenFailed,
+            )),
+        };
+    }
+
+    let path = android_clipboard_file_path_for_item(app, image_store, "open", item, index)?;
+    tokio::task::spawn_blocking(move || {
+        crate::commands::android::open_android_clipboard_file_path(&path)
+    })
+    .await
+    .map_err(|error| AppError::Clipboard(format!("open Android file task failed: {error}")))?
 }
 
 /// Exports an Android image or file record through the system document picker.
@@ -317,16 +402,13 @@ pub async fn save_android_clipboard_file(
     }
 }
 
-async fn android_clipboard_file_path(
+async fn find_android_clipboard_item(
     app: &AppHandle,
-    db: &State<'_, DatabaseState>,
-    image_store: &ImageStore,
+    pool: &SqlitePool,
     action: &str,
     id: &str,
-    index: usize,
-) -> Result<PathBuf> {
-    let pool = db.pool().await;
-    let mut item = match find_item_by_id(&pool, id).await {
+) -> Result<ClipboardItem> {
+    let item = match find_item_by_id(pool, id).await {
         Ok(Some(item)) => item,
         Ok(None) => {
             log_android_file_action(&format!("rust.{action}.item_missing"), format!("id={id}"));
@@ -344,6 +426,30 @@ async fn android_clipboard_file_path(
         }
     };
     reject_incomplete_local_file(app, &item)?;
+    Ok(item)
+}
+
+async fn android_clipboard_file_path(
+    app: &AppHandle,
+    db: &State<'_, DatabaseState>,
+    image_store: &ImageStore,
+    action: &str,
+    id: &str,
+    index: usize,
+) -> Result<PathBuf> {
+    let pool = db.pool().await;
+    let item = find_android_clipboard_item(app, &pool, action, id).await?;
+    android_clipboard_file_path_for_item(app, image_store, action, item, index)
+}
+
+fn android_clipboard_file_path_for_item(
+    app: &AppHandle,
+    image_store: &ImageStore,
+    action: &str,
+    mut item: ClipboardItem,
+    index: usize,
+) -> Result<PathBuf> {
+    let id = item.id.clone();
     resolve_managed_file_content(app, &mut item)?;
     let (path, path_count) = match item.kind {
         ClipboardKind::Image if index == 0 => {
@@ -577,8 +683,7 @@ pub async fn write_to_clipboard(
         .await?
         .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
     reject_incomplete_local_file(&app, &item)?;
-    reject_remote_file_write(&app, &item)?;
-    resolve_managed_file_content(&app, &mut item)?;
+    prepare_clipboard_item_content(&app, &pool, &mut item).await?;
 
     let settings = app.state::<SettingsStore>().snapshot();
     #[cfg(not(target_os = "android"))]
@@ -631,8 +736,7 @@ pub async fn paste_clipboard_item(
         .await?
         .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
     reject_incomplete_local_file(&app, &item)?;
-    reject_remote_file_write(&app, &item)?;
-    resolve_managed_file_content(&app, &mut item)?;
+    prepare_clipboard_item_content(&app, &pool, &mut item).await?;
 
     #[cfg(not(target_os = "android"))]
     let settings = app.state::<SettingsStore>().snapshot();
@@ -882,6 +986,13 @@ pub async fn list_clipboard_items(
     let settings = app.state::<SettingsStore>().snapshot();
     let file_entry_limit = settings.clipboard.display.file_entry_limit();
     let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
+    let item_ids = items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+    let sync_statuses = load_initial_sync_statuses(&app, settings.sync.enabled, &item_ids).await;
+    let external_ids: std::collections::HashSet<&str> = sync_statuses
+        .iter()
+        .filter(|status| status.local_state == crate::sync::SyncLocalContentState::External)
+        .map(|status| status.item_id.as_str())
+        .collect();
     let local_device_id = app
         .try_state::<Arc<SyncManager>>()
         .map(|manager| manager.local_source_device().0);
@@ -896,10 +1007,9 @@ pub async fn list_clipboard_items(
         attach_color_preview(item);
         attach_display_created_at(item, &now);
         redact_sensitive_list_item(item, redact_sensitive);
-        item.available_actions = compute_available_actions(item);
+        item.available_actions =
+            compute_available_actions(item, external_ids.contains(item.id.as_str()));
     }
-    let item_ids = items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
-    let sync_statuses = load_initial_sync_statuses(&app, settings.sync.enabled, &item_ids).await;
     let has_more = q.offset + (items.len() as i64) < total;
     if !FIRST_PAGE_LOGGED.swap(true, Ordering::Relaxed) {
         let total_ms = started_at.elapsed().as_millis();
@@ -963,12 +1073,15 @@ pub async fn get_clipboard_item(
     attach_color_preview(&mut item);
     attach_display_created_at(&mut item, &Local::now());
     redact_sensitive_list_item(&mut item, redact_sensitive);
-    item.available_actions = compute_available_actions(&item);
     let sync_status =
         load_initial_sync_statuses(&app, settings.sync.enabled, std::slice::from_ref(&item.id))
             .await
             .into_iter()
             .next();
+    let downloaded_externally = sync_status
+        .as_ref()
+        .is_some_and(|status| status.local_state == crate::sync::SyncLocalContentState::External);
+    item.available_actions = compute_available_actions(&item, downloaded_externally);
     Ok(Some(ClipboardItemResponse { item, sync_status }))
 }
 
@@ -1151,10 +1264,16 @@ fn attach_display_created_at(item: &mut ClipboardItem, now: &chrono::DateTime<Lo
 /// 按 `kind` / `sub_kind` 计算右键菜单可用动作，按建议展示顺序返回。
 /// 前端只负责把每个动作映射成 `MenuItemOptions`（文案 + 快捷键），
 /// 不再自行判定「能否打开链接 / 是否文件可揭示」等业务规则。
-fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
+fn compute_available_actions(
+    item: &ClipboardItem,
+    downloaded_externally: bool,
+) -> Vec<ClipboardAction> {
     let mut actions = Vec::with_capacity(10);
 
-    if item.remote_file_state.is_some() {
+    let external_local_files = cfg!(not(target_os = "android"))
+        && downloaded_externally
+        && item.kind == ClipboardKind::Files;
+    if item.remote_file_state.is_some() && !external_local_files {
         actions.push(ClipboardAction::ToggleFavorite);
         actions.push(ClipboardAction::TogglePinned);
         actions.push(ClipboardAction::EditNote);
@@ -1980,7 +2099,7 @@ pub async fn reveal_clipboard_item(
         .await?
         .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
     reject_incomplete_local_file(&app, &item)?;
-    resolve_managed_file_content(&app, &mut item)?;
+    prepare_clipboard_item_content(&app, &pool, &mut item).await?;
 
     let target = if item.kind == ClipboardKind::Files {
         item.content
@@ -2029,11 +2148,44 @@ pub(super) fn reject_incomplete_local_file(app: &AppHandle, item: &ClipboardItem
     ))
 }
 
-/// Metadata-only remote files cannot be copied or pasted as if their display names were paths.
-pub(super) fn reject_remote_file_write(app: &AppHandle, item: &ClipboardItem) -> Result<()> {
+/// Resolves managed file paths or desktop externally-downloaded file paths for OS actions.
+pub(super) async fn prepare_clipboard_item_content(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    item: &mut ClipboardItem,
+) -> Result<()> {
     if item.remote_file_state.is_none() {
-        return Ok(());
+        return resolve_managed_file_content(app, item);
     }
+
+    #[cfg(not(target_os = "android"))]
+    if item.kind == ClipboardKind::Files {
+        let sessions = crate::sync::repository::external_download_sessions(
+            pool,
+            std::slice::from_ref(&item.id),
+        )
+        .await?;
+        if let Some(session) = sessions.into_iter().next() {
+            let paths = session
+                .targets
+                .iter()
+                .filter(|target| {
+                    target.destination_kind == "path" && !target.destination.is_empty()
+                })
+                .map(|target| target.destination.as_str())
+                .collect::<Vec<_>>();
+            if !paths.is_empty()
+                && paths.len() == session.targets.len()
+                && paths.iter().all(|path| std::path::Path::new(path).exists())
+            {
+                item.content = paths.join("\n");
+                return Ok(());
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    let _ = pool;
 
     Err(AppError::Clipboard(
         crate::i18n::commands::label(
@@ -2288,14 +2440,14 @@ mod tests {
 
     #[test]
     fn image_actions_include_save_image() {
-        let actions = compute_available_actions(&image_item());
+        let actions = compute_available_actions(&image_item(), false);
 
         assert!(actions.contains(&ClipboardAction::SaveImage));
     }
 
     #[test]
     fn text_actions_do_not_include_save_image() {
-        let actions = compute_available_actions(&text_item(None, false));
+        let actions = compute_available_actions(&text_item(None, false), false);
 
         assert!(!actions.contains(&ClipboardAction::SaveImage));
     }

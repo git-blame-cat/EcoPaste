@@ -66,9 +66,7 @@ pub async fn start_drag_clipboard_item(
         .await?
         .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
     super::clipboard::reject_incomplete_local_file(&app, &item)?;
-    super::clipboard::reject_remote_file_write(&app, &item)?;
-    let resources = crate::core::paths::resources_dir(&app)?;
-    crate::clipboard::shared_files::resolve_item_content(&resources, &mut item)?;
+    super::clipboard::prepare_clipboard_item_content(&app, &pool, &mut item).await?;
 
     let lang = crate::i18n::current_language(&app);
     let payload = resolve_drag_payload(&item, &store, lang)?;

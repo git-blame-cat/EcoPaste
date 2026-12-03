@@ -29,6 +29,7 @@ import android.os.PowerManager
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.util.LruCache
@@ -57,6 +58,7 @@ import kotlin.concurrent.thread
 object EcoPasteBridge {
     private const val TAG = "EcoPasteBridge"
     private const val FILE_ACTION_TAG = "EcoPasteFileAction"
+    private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private const val PREFS_NAME = "ecopaste_android"
     private const val KEY_ENGINE_MODE = "engine_mode"
     private const val KEY_MODE_SELECTED = "mode_selected"
@@ -247,7 +249,7 @@ object EcoPasteBridge {
         Log.w(FILE_ACTION_TAG, "$stage | $message")
     }
 
-    /** Opens one validated clipboard file through a temporary read-only content URI. */
+    /** Opens one validated clipboard file through the package installer (for APKs) or system chooser. */
     @JvmStatic
     fun openClipboardFile(context: Context, path: String): String {
         logFileAction("native.open.start", "path=$path")
@@ -265,29 +267,82 @@ object EcoPasteBridge {
             )
             val resolvedMimeType = mimeType(file)
             logFileAction("native.open.uri", "mime=$resolvedMimeType uri=$uri")
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, resolvedMimeType)
-                clipData = ClipData.newRawUri(file.name, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (isApkFile(file.name, resolvedMimeType)) {
+                return launchUriAction(context, uri, file.name, APK_MIME_TYPE, useChooser = false)
             }
-
-            val targetContext = getCurrentActivity() ?: context
-            val chooser = Intent.createChooser(viewIntent, null).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (targetContext !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            logFileAction(
-                "native.open.launch",
-                "context=${targetContext.javaClass.name} flags=${chooser.flags}",
-            )
-            targetContext.startActivity(chooser)
-            logFileAction("native.open.success", "chooser started")
-            fileActionResult("success")
-        } catch (error: ActivityNotFoundException) {
-            Log.w(FILE_ACTION_TAG, "native.open.unavailable | ${error.message}", error)
-            fileActionResult("unavailable", error.message.orEmpty())
+            launchUriAction(context, uri, file.name, resolvedMimeType, useChooser = true)
         } catch (error: Throwable) {
             Log.e(FILE_ACTION_TAG, "native.open.failed | ${error.message}", error)
+            fileActionResult("failed", error.message.orEmpty())
+        }
+    }
+
+    /** Opens an externally saved SAF URI, staging APKs through FileProvider so PackageInstaller can read them. */
+    @JvmStatic
+    fun openClipboardUri(context: Context, uriValue: String, fallbackName: String): String {
+        logFileAction("native.open_uri.start", "uri=$uriValue")
+        return try {
+            val uri = Uri.parse(uriValue)
+            var displayName = fallbackName.trim()
+            var documentMime: String? = null
+            val projection = arrayOf(
+                OpenableColumns.DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    logFileAction("native.open_uri.missing", "uri=$uriValue")
+                    return fileActionResult("missing")
+                }
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    val queriedName = cursor.getString(nameIndex).trim()
+                    if (queriedName.isNotEmpty()) displayName = queriedName
+                }
+                val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                if (mimeIndex >= 0 && !cursor.isNull(mimeIndex)) {
+                    documentMime = cursor.getString(mimeIndex)
+                }
+            } ?: run {
+                logFileAction("native.open_uri.missing", "null cursor uri=$uriValue")
+                return fileActionResult("missing")
+            }
+
+            if (documentMime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                return fileActionResult("failed", "directory cannot be opened")
+            }
+            val safeName = displayName.ifEmpty { "file" }
+            val resolvedMimeType = when {
+                isApkFile(safeName, documentMime) -> APK_MIME_TYPE
+                !documentMime.isNullOrBlank() && documentMime != "application/octet-stream" ->
+                    documentMime!!
+                else -> mimeType(safeName)
+            }
+            logFileAction("native.open_uri.resolved", "name=$safeName mime=$resolvedMimeType")
+
+            if (isApkFile(safeName, resolvedMimeType)) {
+                val stagedFile = stageApkFromUri(context, uri, safeName)
+                    ?: return fileActionResult("missing")
+                val installerUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    stagedFile,
+                )
+                return launchUriAction(
+                    context,
+                    installerUri,
+                    safeName,
+                    APK_MIME_TYPE,
+                    useChooser = false,
+                )
+            }
+
+            launchUriAction(context, uri, safeName, resolvedMimeType, useChooser = true)
+        } catch (error: FileNotFoundException) {
+            logFileAction("native.open_uri.missing", error.message.orEmpty())
+            fileActionResult("missing")
+        } catch (error: Throwable) {
+            Log.e(FILE_ACTION_TAG, "native.open_uri.failed | ${error.message}", error)
             fileActionResult("failed", error.message.orEmpty())
         }
     }
@@ -721,37 +776,85 @@ object EcoPasteBridge {
         val file = File(path)
         if (!file.isFile) return fileActionResult("missing", "update APK does not exist")
 
+        return try {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+            )
+            launchUriAction(context, uri, file.name, APK_MIME_TYPE, useChooser = false)
+        } catch (error: Throwable) {
+            Log.e(TAG, "open package installer failed", error)
+            fileActionResult("failed", error.message.orEmpty())
+        }
+    }
+
+    private fun isApkFile(name: String, mimeType: String?): Boolean {
+        return mimeType == APK_MIME_TYPE || name.endsWith(".apk", ignoreCase = true)
+    }
+
+    private fun stageApkFromUri(context: Context, uri: Uri, displayName: String): File? {
+        val cacheRoot = File(context.cacheDir, "open-apk").apply { mkdirs() }
+        cacheRoot.listFiles()?.forEach { existing ->
+            existing.deleteRecursively()
+        }
+        val baseName = safeRemoteName(displayName).let { name ->
+            if (name.endsWith(".apk", ignoreCase = true)) name else "$name.apk"
+        }
+        val partFile = File(cacheRoot, "$baseName.part")
+        val targetFile = File(cacheRoot, baseName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            partFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        } ?: return null
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            partFile.delete()
+        }
+        return targetFile
+    }
+
+    private fun launchUriAction(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        mimeType: String,
+        useChooser: Boolean,
+    ): String {
         val result = AtomicReference(fileActionResult("failed"))
         val completed = CountDownLatch(1)
         Handler(Looper.getMainLooper()).post {
             try {
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    file,
-                )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    clipData = ClipData.newRawUri(file.name, uri)
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    clipData = ClipData.newRawUri(displayName, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 val targetContext = getCurrentActivity() ?: context
-                if (targetContext !is Activity) {
-                    installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val launchIntent = if (useChooser) {
+                    Intent.createChooser(viewIntent, null).apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                } else {
+                    viewIntent
                 }
-                targetContext.startActivity(installIntent)
+                if (targetContext !is Activity) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                targetContext.startActivity(launchIntent)
                 result.set(fileActionResult("success"))
             } catch (error: ActivityNotFoundException) {
                 result.set(fileActionResult("unavailable", error.message.orEmpty()))
             } catch (error: Throwable) {
-                Log.e(TAG, "open package installer failed", error)
+                Log.e(FILE_ACTION_TAG, "launch URI action failed", error)
                 result.set(fileActionResult("failed", error.message.orEmpty()))
             } finally {
                 completed.countDown()
             }
         }
         if (!completed.await(10, TimeUnit.SECONDS)) {
-            return fileActionResult("failed", "package installer launch timed out")
+            return fileActionResult("failed", "file opener launch timed out")
         }
         return result.get()
     }
@@ -881,6 +984,7 @@ object EcoPasteBridge {
     @JvmStatic
     fun initialize(context: Context) {
         applicationContext = context.applicationContext
+        File(context.cacheDir, "open-apk").deleteRecursively()
         val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val storedMode = preferences.getString(KEY_ENGINE_MODE, "foreground")
         currentEngineMode = if (storedMode == "root") "root" else "foreground"

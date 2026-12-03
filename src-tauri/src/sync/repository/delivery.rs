@@ -62,7 +62,6 @@ pub struct StoredSyncItemMeta {
     pub sync_key: String,
     pub item_key: Option<String>,
     pub item_id: Option<String>,
-    pub origin_device_id: Option<String>,
     pub content_identity: Option<String>,
     pub deleted: bool,
     pub protected: bool,
@@ -437,7 +436,7 @@ pub async fn load_sync_item_meta(
 ) -> Result<Option<StoredSyncItemMeta>> {
     let row = sqlx::query(
         r#"
-        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.source_revision,
                s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
                s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
                s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
@@ -463,7 +462,7 @@ pub async fn load_sync_item_meta_by_item_key(
 ) -> Result<Option<StoredSyncItemMeta>> {
     let row = sqlx::query(
         r#"
-        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.source_revision,
                s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
                s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
                s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
@@ -489,7 +488,7 @@ pub async fn load_sync_item_meta_by_item_id(
 ) -> Result<Option<StoredSyncItemMeta>> {
     let row = sqlx::query(
         r#"
-        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.source_revision,
                s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
                s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
                s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
@@ -514,7 +513,6 @@ fn meta_from_row(row: sqlx::sqlite::SqliteRow) -> Result<StoredSyncItemMeta> {
         sync_key: row.try_get("sync_key")?,
         item_key: row.try_get("item_key")?,
         item_id: row.try_get("item_id")?,
-        origin_device_id: row.try_get("origin_device_id")?,
         content_identity: row.try_get("content_identity")?,
         deleted: row.try_get("deleted")?,
         protected: row.try_get("protected")?,
@@ -558,7 +556,7 @@ pub struct PreparedItemCommit<'a> {
     pub item_key: &'a str,
     pub item_id: Option<&'a str>,
     pub expected_local_seq: i64,
-    pub origin_device_id: &'a str,
+    pub updated_by_device_id: &'a str,
     pub content_identity: Option<&'a str>,
     pub group_id: &'a str,
     pub snapshot: &'a SyncedItemSnapshot,
@@ -609,7 +607,7 @@ pub async fn commit_prepared_item(
         UPDATE sync_items
         SET item_key = ?,
             item_id = COALESCE(?, item_id),
-            origin_device_id = ?,
+            updated_by_device_id = ?,
             content_identity = COALESCE(?, content_identity),
             kind = COALESCE(?, kind),
             deleted = ?,
@@ -634,7 +632,7 @@ pub async fn commit_prepared_item(
     )
     .bind(commit.item_key)
     .bind(commit.item_id)
-    .bind(commit.origin_device_id)
+    .bind(commit.updated_by_device_id)
     .bind(commit.content_identity)
     .bind(snapshot_kind)
     .bind(deleted)
@@ -815,7 +813,7 @@ pub async fn pending_outbound_writes(
         sqlx::query(
             r#"
             SELECT s.sync_key, s.item_key, s.hub_rev, s.local_seq,
-                   COALESCE(s.origin_device_id, '') AS origin_device_id,
+                   COALESCE(s.updated_by_device_id, '') AS updated_by_device_id,
                    s.payload_updated_at_ms, s.deleted, s.protected,
                    p.nonce, p.ciphertext
             FROM sync_items s
@@ -926,7 +924,7 @@ pub async fn pending_outbound_writes(
             rows = sqlx::query(
                 r#"
                 SELECT s.sync_key, s.item_key, s.hub_rev, s.local_seq,
-                       COALESCE(s.origin_device_id, '') AS origin_device_id,
+                       COALESCE(s.updated_by_device_id, '') AS updated_by_device_id,
                        s.payload_updated_at_ms, s.deleted, s.protected,
                        p.nonce, p.ciphertext
                 FROM sync_items s
@@ -1021,7 +1019,7 @@ pub async fn pending_outbound_writes(
                 0
             },
             local_seq: u64::try_from(row.try_get::<i64, _>("local_seq")?).unwrap_or(0),
-            origin_device_id: row.try_get("origin_device_id")?,
+            updated_by_device_id: row.try_get("updated_by_device_id")?,
             updated_at_ms: row.try_get("payload_updated_at_ms")?,
             deleted,
             protected: row.try_get("protected")?,
@@ -1235,7 +1233,7 @@ pub async fn list_items_window_for_peer(
     let rows = sqlx::query(
         r#"
         SELECT s.sync_key, s.item_key, s.local_seq,
-               COALESCE(s.origin_device_id, '') AS origin_device_id,
+               COALESCE(s.updated_by_device_id, '') AS updated_by_device_id,
                s.payload_updated_at_ms, s.deleted, s.protected, p.nonce, p.ciphertext
         FROM sync_items s
         JOIN sync_item_payloads p ON p.sync_key = s.sync_key
@@ -1281,7 +1279,7 @@ pub async fn list_items_window_for_peer(
             seq: u64::try_from(row.try_get::<i64, _>("local_seq")?).unwrap_or(0),
             hub_rev: 0,
             item_key: row.try_get("item_key")?,
-            origin_device_id: row.try_get("origin_device_id")?,
+            updated_by_device_id: row.try_get("updated_by_device_id")?,
             updated_at_ms: row.try_get("payload_updated_at_ms")?,
             deleted,
             protected: row.try_get("protected")?,
@@ -1895,7 +1893,7 @@ pub async fn mark_blob_cloud_available(
 pub struct StoreMergedRemoteItem<'a> {
     pub sync_key: &'a str,
     pub item_key: &'a str,
-    pub origin_device_id: &'a str,
+    pub updated_by_device_id: &'a str,
     pub hub_rev: Option<u64>,
     pub remote_seq: u64,
     pub source_target_id: &'a str,
@@ -1959,7 +1957,7 @@ pub async fn store_merged_remote_item(
     sqlx::query(
         r#"
         INSERT INTO sync_items (
-            sync_key, item_key, origin, origin_device_id, source_revision,
+            sync_key, item_key, origin, updated_by_device_id, source_revision,
             content_identity, kind, is_sensitive, deleted, protected,
             content_seq, content_device_id, presence_seq, presence_device_id,
             favorite_seq, favorite_device_id, pinned_seq, pinned_device_id,
@@ -1977,7 +1975,7 @@ pub async fn store_merged_remote_item(
         )
         ON CONFLICT(sync_key) DO UPDATE SET
             item_key = excluded.item_key,
-            origin_device_id = COALESCE(excluded.origin_device_id, sync_items.origin_device_id),
+            updated_by_device_id = COALESCE(excluded.updated_by_device_id, sync_items.updated_by_device_id),
             source_revision = COALESCE(excluded.source_revision, sync_items.source_revision),
             content_identity = COALESCE(excluded.content_identity, sync_items.content_identity),
             kind = CASE WHEN excluded.deleted = 0 THEN excluded.kind ELSE sync_items.kind END,
@@ -2022,7 +2020,7 @@ pub async fn store_merged_remote_item(
     )
     .bind(input.sync_key)
     .bind(input.item_key)
-    .bind(input.origin_device_id)
+    .bind(input.updated_by_device_id)
     .bind(source_revision)
     .bind(snapshot.content_identity.as_deref())
     .bind(kind)
@@ -2240,7 +2238,7 @@ pub async fn list_items_needing_apply(
 ) -> Result<Vec<StoredSyncItemMeta>> {
     let rows = sqlx::query(
         r#"
-        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.source_revision,
                s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
                s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
                s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
@@ -2275,7 +2273,7 @@ pub async fn list_blob_pull_items_for_source(
 ) -> Result<Vec<StoredSyncItemMeta>> {
     let rows = sqlx::query(
         r#"
-        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.source_revision,
                s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
                s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
                s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
