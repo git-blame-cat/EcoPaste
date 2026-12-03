@@ -1,5 +1,45 @@
 use super::*;
 
+const PREFERRED_SYNC_PORT_BASE: u16 = 24_000;
+const PREFERRED_SYNC_PORT_SPAN: u16 = 8_000;
+
+/// Derives a deterministic unprivileged UDP port from this device's EndpointId so restarts
+/// preserve cached LAN `ip:port` routes whenever the device remains on the same subnet.
+fn preferred_sync_port(endpoint_id: &EndpointId) -> u16 {
+    let hash = blake3::hash(endpoint_id.as_bytes());
+    let bytes = hash.as_bytes();
+    let value = u16::from_be_bytes([bytes[0], bytes[1]]);
+    PREFERRED_SYNC_PORT_BASE + (value % PREFERRED_SYNC_PORT_SPAN)
+}
+
+async fn bind_sync_endpoint(
+    secret_key: iroh::SecretKey,
+    relay_mode: RelayMode,
+    settings: &SyncSettings,
+    mdns: Option<&MdnsAddressLookup>,
+    port: u16,
+) -> Result<Endpoint> {
+    let mut builder = Endpoint::builder(presets::Minimal)
+        .transport_config(sync_transport_config(false))
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::UNSPECIFIED, port))
+        .context("configure IPv4-only Iroh sync endpoint")?
+        .secret_key(secret_key)
+        .relay_mode(relay_mode);
+    if settings.cloud_enabled && settings.cloud_relay_mode == CloudRelayMode::Public {
+        if let Ok(target) = settings.server_endpoint_id.trim().parse() {
+            builder = builder.address_lookup(CloudPkarrResolverBuilder { target });
+        }
+    }
+    if let Some(mdns) = mdns {
+        builder = builder.address_lookup(mdns.clone());
+    }
+    builder
+        .bind()
+        .await
+        .context("failed to bind Iroh sync endpoint")
+}
+
 impl SyncManager {
     /// Starts one Iroh endpoint with target-scoped discovery and the configured cloud Relay mode.
     pub(super) async fn ensure_endpoint(
@@ -62,25 +102,24 @@ impl SyncManager {
             .cloud_path
             .write()
             .expect("cloud connection route poisoned") = ConnectionRoute::default();
-        let mut builder = Endpoint::builder(presets::Minimal)
-            .transport_config(sync_transport_config(false))
-            .clear_ip_transports()
-            .bind_addr((Ipv4Addr::UNSPECIFIED, 0))
-            .context("configure IPv4-only Iroh sync endpoint")?
-            .secret_key(secret_key)
-            .relay_mode(relay_mode);
-        if settings.cloud_enabled && settings.cloud_relay_mode == CloudRelayMode::Public {
-            if let Ok(target) = settings.server_endpoint_id.trim().parse() {
-                builder = builder.address_lookup(CloudPkarrResolverBuilder { target });
+        let preferred_port = preferred_sync_port(&secret_key.public());
+        let endpoint = match bind_sync_endpoint(
+            secret_key.clone(),
+            relay_mode.clone(),
+            settings,
+            mdns.as_ref(),
+            preferred_port,
+        )
+        .await
+        {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                log::warn!(
+                    "preferred sync UDP port {preferred_port} unavailable, falling back to ephemeral port: {error:#}"
+                );
+                bind_sync_endpoint(secret_key, relay_mode, settings, mdns.as_ref(), 0).await?
             }
-        }
-        if let Some(mdns) = mdns.as_ref() {
-            builder = builder.address_lookup(mdns.clone());
-        }
-        let endpoint = builder
-            .bind()
-            .await
-            .context("failed to bind Iroh sync endpoint")?;
+        };
         // Android immediately supplies its current Wi-Fi route through the native network
         // callback. Desktop platforms need one initial refresh before mDNS can publish an
         // address instead of only browsing for peers.

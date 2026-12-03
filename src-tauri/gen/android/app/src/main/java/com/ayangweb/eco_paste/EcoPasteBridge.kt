@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -70,6 +72,8 @@ object EcoPasteBridge {
     private const val ROOT_STATUS_AUTHORIZED = "authorized"
     private const val ROOT_STATUS_UNAVAILABLE = "unavailable"
     private const val CLIPBOARD_WRITEBACK_MARKER = "com.ayangweb.eco_paste.WRITEBACK"
+    private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+    private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
     private const val SOURCE_APP_CACHE_BYTES = 4 * 1024 * 1024
     private var currentActivityRef: WeakReference<Activity>? = null
     private var lanDiscoveryLock: WifiManager.MulticastLock? = null
@@ -87,6 +91,7 @@ object EcoPasteBridge {
     private var wifiLanAddresses = emptySet<String>()
     private var tetheredInterfaceNames: Set<String>? = null
     private var tetheringEventCallback: Any? = null
+    private var legacyTetheringReceiver: BroadcastReceiver? = null
     private var publishedLanFingerprint: String? = null
     private var pendingLanNetworkNotification: PendingNetworkNotification? = null
     private var rootClipboardMonitor: RootClipboardMonitor? = null
@@ -893,6 +898,7 @@ object EcoPasteBridge {
     @JvmStatic
     fun onSyncRuntimeReady() {
         EcoPasteShareReceiver.onRuntimeReady()
+        refreshLanInterfaceNotification("runtime-ready")
         replayPendingSyncNetworkNotifications()
     }
 
@@ -914,11 +920,12 @@ object EcoPasteBridge {
         if (lanNetworkCallback == null) {
             registerLanNetworkCallback(connectivityManager)
         }
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
-            tetheringEventCallback == null
-        ) {
-            registerTetheringEventCallback(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            if (tetheringEventCallback == null) {
+                registerTetheringEventCallback(context)
+            }
+        } else if (legacyTetheringReceiver == null) {
+            registerLegacyTetheringReceiver(context)
         }
     }
 
@@ -1036,6 +1043,31 @@ object EcoPasteBridge {
             }
         } catch (error: RuntimeException) {
             Log.w(TAG, "register tethering callback failed: ${error.message}")
+        }
+    }
+
+    /** Tracks hotspot toggles on Android 15 and older where TetheringManager callbacks are unavailable. */
+    private fun registerLegacyTetheringReceiver(context: Context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.action ?: "tethering-broadcast"
+                refreshLanInterfaceNotification("legacy-tethering:$action")
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(ACTION_TETHER_STATE_CHANGED)
+            addAction(ACTION_WIFI_AP_STATE_CHANGED)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            legacyTetheringReceiver = receiver
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "register legacy tethering receiver failed: ${error.message}")
         }
     }
 

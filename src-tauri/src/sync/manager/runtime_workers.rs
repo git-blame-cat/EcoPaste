@@ -594,8 +594,11 @@ pub(super) fn spawn_endpoint_watchers(
     let address_closed = endpoint.closed();
     let address_manager = manager.clone();
     let address_mdns = mdns.clone();
+    #[cfg(not(target_os = "android"))]
+    let address_endpoint = endpoint.clone();
     tauri::async_runtime::spawn(address_closed.run_until(async move {
         let mut initial = true;
+        let mut last_lan_interfaces = BTreeSet::<Ipv4Addr>::new();
         while let Some(address) = address_stream.next().await {
             let Some(manager) = address_manager.upgrade() else {
                 break;
@@ -603,11 +606,29 @@ pub(super) fn spawn_endpoint_watchers(
             if let Some(mdns) = address_mdns.as_ref() {
                 manager.configure_mdns_multicast(mdns, &address).await;
             }
+            let current_lan_interfaces = lan_multicast_interfaces_v4(&address);
             if initial {
                 initial = false;
+                last_lan_interfaces = current_lan_interfaces;
                 continue;
             }
-            manager.notify_lan_connectivity_changed();
+            let lan_interfaces_changed = current_lan_interfaces != last_lan_interfaces;
+            last_lan_interfaces = current_lan_interfaces;
+            if lan_interfaces_changed {
+                #[cfg(not(target_os = "android"))]
+                if !last_lan_interfaces.is_empty() {
+                    let settings = manager.app.state::<SettingsStore>().snapshot().sync;
+                    if settings.enabled && settings.lan_enabled {
+                        manager.advance_presence_nonce();
+                        if let Err(error) =
+                            manager.update_discovery_metadata(&address_endpoint, true)
+                        {
+                            log::debug!("publish changed desktop LAN route failed: {error}");
+                        }
+                    }
+                }
+                manager.notify_lan_connectivity_changed();
+            }
             #[cfg(not(target_os = "android"))]
             manager.notify_cloud_connectivity_changed();
         }
