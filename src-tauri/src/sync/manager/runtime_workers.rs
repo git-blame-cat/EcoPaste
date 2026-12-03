@@ -1216,21 +1216,23 @@ async fn try_apply_cloud_watch_inline(
     *removed_at_ms = (*removed_at_ms).max(latest_removed_at_ms);
 
     let settings = manager.app.state::<SettingsStore>().snapshot().sync;
-    let pending_inbound_blobs = manager
-        .apply_pending_inline_items(&pool, group, &settings)
-        .await?;
     let _ = repository::mark_success(&pool).await;
     manager.set_channel_status(SyncTarget::Cloud, SyncChannelState::Online, None, true);
     manager.runtime_state.source_asset_wake.notify_one();
-    if pull_summary.needs_blob_pull || pending_inbound_blobs {
-        manager.wake_attachments();
-    }
-    if pull_summary.needs_repush {
-        manager.wake_cloud_transfer();
-        if settings.lan_enabled {
-            manager.wake_lan_transfer();
-        }
-    }
+    manager
+        .finish_cloud_inbound_batch(
+            &pool,
+            group,
+            &settings,
+            super::outbound_delivery::CloudInboundFinish {
+                needs_blob_pull: pull_summary.needs_blob_pull,
+                needs_repush: pull_summary.needs_repush,
+                check_pending_uploads: false,
+                wake_cloud_on_repush: true,
+                emit_sync_updated: true,
+            },
+        )
+        .await?;
     log::info!(
         "cloud watch inline applied: items={} fromSeq={cursor_from_seq} latestSeq={latest_seq}",
         items.len(),

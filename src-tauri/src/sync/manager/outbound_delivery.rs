@@ -2,7 +2,47 @@ use ecopaste_sync_protocol::{CloudBlobCheck, LanContentLevel, LanItemAck, MAX_IT
 
 use super::*;
 
+pub(super) struct CloudInboundFinish {
+    pub(super) needs_blob_pull: bool,
+    pub(super) needs_repush: bool,
+    pub(super) check_pending_uploads: bool,
+    pub(super) wake_cloud_on_repush: bool,
+    pub(super) emit_sync_updated: bool,
+}
+
 impl SyncManager {
+    /// Applies queued inline items after ingesting a Cloud batch, wakes downstream attachment/LAN
+    /// workers as needed, and emits `sync://updated` whenever local or remote sync state changed.
+    pub(super) async fn finish_cloud_inbound_batch(
+        &self,
+        pool: &SqlitePool,
+        group: &GroupSecrets,
+        settings: &crate::settings::SyncSettings,
+        options: CloudInboundFinish,
+    ) -> Result<()> {
+        let pending_inbound_blobs = self
+            .apply_pending_inline_items(pool, group, settings)
+            .await?;
+        let has_pending_uploads = options.check_pending_uploads
+            && !repository::pending_cloud_blob_uploads(pool, false, 1)
+                .await?
+                .is_empty();
+        if pending_inbound_blobs || options.needs_blob_pull || has_pending_uploads {
+            self.wake_attachments();
+        }
+        if options.needs_repush {
+            if options.wake_cloud_on_repush {
+                self.wake_cloud_transfer();
+            }
+            if settings.lan_enabled {
+                self.wake_lan_transfer();
+            }
+        }
+        if options.emit_sync_updated {
+            self.emit_updated();
+        }
+        Ok(())
+    }
     pub(super) async fn start_preparation_transfer(
         &self,
         pool: &SqlitePool,
@@ -479,26 +519,23 @@ impl SyncManager {
             remote_latest_hint = Some(latest_seq);
             drop(exchange_guard);
 
-            let pending_inbound_blobs = self
-                .apply_pending_inline_items(&pool, group, &cycle.settings)
-                .await?;
-            let has_pending_uploads = !repository::pending_cloud_blob_uploads(&pool, false, 1)
-                .await?
-                .is_empty();
-            if pending_inbound_blobs
-                || conflict_summary.needs_blob_pull
-                || pull_summary.needs_blob_pull
-                || has_pending_uploads
-            {
-                self.wake_attachments();
-            }
             let needs_repush = conflict_summary.needs_repush || pull_summary.needs_repush;
-            if cycle.settings.lan_enabled && needs_repush {
-                self.wake_lan_transfer();
-            }
-            if !submitted_keys.is_empty() || !items.is_empty() || !conflicts.is_empty() {
-                self.emit_updated();
-            }
+            self.finish_cloud_inbound_batch(
+                &pool,
+                group,
+                &cycle.settings,
+                CloudInboundFinish {
+                    needs_blob_pull: conflict_summary.needs_blob_pull
+                        || pull_summary.needs_blob_pull,
+                    needs_repush,
+                    check_pending_uploads: true,
+                    wake_cloud_on_repush: false,
+                    emit_sync_updated: !submitted_keys.is_empty()
+                        || !items.is_empty()
+                        || !conflicts.is_empty(),
+                },
+            )
+            .await?;
 
             log::info!(
                 "cloud sync batch completed: sent={} accepted={} conflicts={} received={} latestSeq={latest_seq} pullMore={pull_more} elapsedMs={}",

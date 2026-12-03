@@ -724,9 +724,9 @@ async fn dispatch_peer(
             };
             let peer_info =
                 repository::peer_by_endpoint_id(&pool, &connection.remote_id().to_string()).await?;
-            if let Some((ref peer_device_id, ref peer_name)) = peer_info {
-                manager.touch_peer_catchup(peer_device_id, peer_name, false);
-            }
+            let catchup_blob_guard = peer_info.as_ref().and_then(|(peer_device_id, peer_name)| {
+                manager.begin_peer_catchup_blob(peer_device_id, peer_name)
+            });
             let now_ms = Utc::now().timestamp_millis();
             let serve_handle = match (&peer_info, &serve_info) {
                 (Some((peer_device_id, _)), Some(info))
@@ -847,12 +847,8 @@ async fn dispatch_peer(
                     Err(error) => handle.failed(reported, error.to_string()),
                 }
             }
-            if let Some((ref peer_device_id, ref peer_name)) = peer_info {
-                manager.touch_peer_catchup(
-                    peer_device_id,
-                    peer_name,
-                    result.is_ok() && serve_info.is_some(),
-                );
+            if let Some(guard) = catchup_blob_guard {
+                guard.finish(result.is_ok() && serve_info.is_some());
             }
             manager.emit_updated();
             if let Some(lock_id) = transfer_lock_id {

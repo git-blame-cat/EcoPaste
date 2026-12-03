@@ -208,12 +208,15 @@ fn sync_transport_config(cloud: bool) -> QuicTransportConfig {
             LAN_PATH_KEEP_ALIVE_INTERVAL,
         )
     };
-    QuicTransportConfig::builder()
+    let mut builder = QuicTransportConfig::builder()
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(stream_receive_window))
         .send_window(send_window)
-        .keep_alive_interval(keep_alive)
-        .default_path_keep_alive_interval(keep_alive)
-        .build()
+        .keep_alive_interval(keep_alive);
+    if cloud {
+        // Iroh caps path-level keep-alive at 5s; only Cloud paths need it for NAT traversal.
+        builder = builder.default_path_keep_alive_interval(CLOUD_PATH_KEEP_ALIVE_INTERVAL);
+    }
+    builder.build()
 }
 
 fn remove_unreferenced_sync_staging(
@@ -928,9 +931,58 @@ fn retain_serving_catchup(
     entry: &runtime_state::ServingCatchupEntry,
     active_transfers: u64,
 ) -> bool {
-    active_transfers > 0
-        || entry.active_window
+    is_serving_catchup_active(entry, active_transfers)
         || now.saturating_duration_since(entry.last_activity) < SERVING_CATCHUP_IDLE_RETENTION
+}
+
+fn is_serving_catchup_active(
+    entry: &runtime_state::ServingCatchupEntry,
+    active_transfers: u64,
+) -> bool {
+    active_transfers > 0 || entry.in_flight_blobs > 0 || entry.active_window
+}
+
+/// Tracks an in-flight `GetBlob` serve for a peer catch-up session and guarantees decrement on drop.
+pub(super) struct PeerCatchupBlobGuard<'a> {
+    manager: &'a SyncManager,
+    device_id: String,
+    device_name: String,
+    finished: bool,
+}
+
+impl PeerCatchupBlobGuard<'_> {
+    /// Marks the served blob complete and updates catch-up counters before the caller emits status.
+    pub(super) fn finish(mut self, attachment_completed: bool) {
+        self.finished = true;
+        self.release(attachment_completed);
+    }
+
+    fn release(&self, attachment_completed: bool) {
+        let now = Instant::now();
+        let mut sessions = self
+            .manager
+            .runtime_state
+            .serving_catchup_sessions
+            .write()
+            .expect("serving catchup sessions poisoned");
+        if let Some(entry) = sessions.get_mut(&self.device_id) {
+            entry.device_name = self.device_name.clone();
+            entry.in_flight_blobs = entry.in_flight_blobs.saturating_sub(1);
+            if attachment_completed {
+                entry.served_attachments = entry.served_attachments.saturating_add(1);
+            }
+            entry.last_activity = now;
+        }
+    }
+}
+
+impl Drop for PeerCatchupBlobGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.release(false);
+            self.manager.emit_updated();
+        }
+    }
 }
 
 impl SyncManager {
@@ -1756,6 +1808,7 @@ impl SyncManager {
                 served_items: 0,
                 remaining_items: 0,
                 served_attachments: 0,
+                in_flight_blobs: 0,
                 active_window: has_more,
                 last_activity: now,
             }
@@ -1767,25 +1820,28 @@ impl SyncManager {
         entry.last_activity = now;
     }
 
-    pub(super) fn touch_peer_catchup(
+    /// Marks a `GetBlob` serve in flight for an existing peer catch-up session.
+    pub(super) fn begin_peer_catchup_blob(
         &self,
         device_id: &str,
         device_name: &str,
-        attachment_completed: bool,
-    ) {
+    ) -> Option<PeerCatchupBlobGuard<'_>> {
         let now = Instant::now();
         let mut sessions = self
             .runtime_state
             .serving_catchup_sessions
             .write()
             .expect("serving catchup sessions poisoned");
-        if let Some(entry) = sessions.get_mut(device_id) {
-            entry.device_name = device_name.to_owned();
-            if attachment_completed {
-                entry.served_attachments = entry.served_attachments.saturating_add(1);
-            }
-            entry.last_activity = now;
-        }
+        let entry = sessions.get_mut(device_id)?;
+        entry.device_name = device_name.to_owned();
+        entry.in_flight_blobs = entry.in_flight_blobs.saturating_add(1);
+        entry.last_activity = now;
+        Some(PeerCatchupBlobGuard {
+            manager: self,
+            device_id: device_id.to_owned(),
+            device_name: device_name.to_owned(),
+            finished: false,
+        })
     }
 
     fn serving_catchup_statuses(&self) -> Vec<SyncPeerCatchupStatus> {
@@ -1820,17 +1876,20 @@ impl SyncManager {
         });
         sessions
             .values()
-            .map(|entry| {
+            .filter_map(|entry| {
                 let target = format!("peer:{}", entry.device_id);
                 let active_transfers = active_by_target.get(&target).copied().unwrap_or(0);
-                SyncPeerCatchupStatus {
+                if !is_serving_catchup_active(entry, active_transfers) {
+                    return None;
+                }
+                Some(SyncPeerCatchupStatus {
                     device_id: entry.device_id.clone(),
                     device_name: entry.device_name.clone(),
                     served_items: entry.served_items,
                     remaining_items: entry.remaining_items,
                     served_attachments: entry.served_attachments,
-                    active_transfers,
-                }
+                    active_transfers: active_transfers.max(entry.in_flight_blobs),
+                })
             })
             .collect()
     }
@@ -3934,10 +3993,12 @@ mod tests {
             served_items: 24,
             remaining_items: 0,
             served_attachments: 3,
+            in_flight_blobs: 0,
             active_window: false,
             last_activity: now - Duration::from_secs(20),
         };
         assert!(retain_serving_catchup(now, &recent_idle, 0));
+        assert!(!is_serving_catchup_active(&recent_idle, 0));
 
         let expired_idle = runtime_state::ServingCatchupEntry {
             last_activity: now - SERVING_CATCHUP_IDLE_RETENTION,
@@ -3945,12 +4006,21 @@ mod tests {
         };
         assert!(!retain_serving_catchup(now, &expired_idle, 0));
         assert!(retain_serving_catchup(now, &expired_idle, 1));
+        assert!(is_serving_catchup_active(&expired_idle, 1));
+
+        let in_flight_entry = runtime_state::ServingCatchupEntry {
+            in_flight_blobs: 1,
+            ..expired_idle.clone()
+        };
+        assert!(retain_serving_catchup(now, &in_flight_entry, 0));
+        assert!(is_serving_catchup_active(&in_flight_entry, 0));
 
         let active_window_entry = runtime_state::ServingCatchupEntry {
             active_window: true,
             ..expired_idle
         };
         assert!(retain_serving_catchup(now, &active_window_entry, 0));
+        assert!(is_serving_catchup_active(&active_window_entry, 0));
     }
 
     #[test]

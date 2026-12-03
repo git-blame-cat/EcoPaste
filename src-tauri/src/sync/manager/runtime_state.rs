@@ -13,6 +13,7 @@ pub(super) struct ServingCatchupEntry {
     pub(super) served_items: u64,
     pub(super) remaining_items: u64,
     pub(super) served_attachments: u64,
+    pub(super) in_flight_blobs: u64,
     pub(super) active_window: bool,
     pub(super) last_activity: Instant,
 }
