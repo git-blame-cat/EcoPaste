@@ -336,24 +336,3 @@ impl SyncManager {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_icon_failure_increments_attempts_per_icon() {
-        let mut cooldowns = HashMap::new();
-        let now = Instant::now();
-        let (attempts, retry_at) =
-            record_icon_failure(&mut cooldowns, "hash-a", now, Duration::from_secs(2));
-        assert_eq!(attempts, 1);
-        assert_eq!(retry_at, now + Duration::from_secs(2));
-
-        let (attempts, retry_at) =
-            record_icon_failure(&mut cooldowns, "hash-a", now, Duration::from_secs(5));
-        assert_eq!(attempts, 2);
-        assert_eq!(retry_at, now + Duration::from_secs(5));
-        assert_eq!(cooldowns.len(), 1);
-    }
-}

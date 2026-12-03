@@ -8,11 +8,11 @@ pub fn label(key: Key) -> &'static str {
         Key::AndroidFileOpenFailed => "无法打开文件",
         Key::AndroidFileOpenUnavailable => "没有可用于打开该文件的应用",
         Key::AndroidFileSaveFailed => "无法保存文件",
-        #[cfg(any(target_os = "android", test))]
+        #[cfg(target_os = "android")]
         Key::AndroidShareEmpty => "分享内容为空或不包含可读取的内容",
         #[cfg(target_os = "android")]
         Key::AndroidShareFailed => "无法接收分享内容，请重新分享",
-        #[cfg(any(target_os = "android", test))]
+        #[cfg(target_os = "android")]
         Key::AndroidShareResult => {
             "已收录并加入同步队列 {saved} 条记录，跳过 {skipped} 条，失败 {failed} 项"
         }

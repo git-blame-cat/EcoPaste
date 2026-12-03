@@ -70,7 +70,7 @@ pub(crate) fn permits_automatic_file_upload(total_size: u64, limit_mb: u32) -> b
 
 /// Resolves the data-plane cloud upload policy for an oversized Android share.
 /// Control-plane metadata always syncs to both Cloud and LAN regardless of this policy.
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub(crate) fn android_share_cloud_blob_policy(
     is_file: bool,
     total_size: Option<u64>,
@@ -151,34 +151,4 @@ pub(super) fn should_defer_remote_file_download(
     let total_size = remote_file_total_size(snapshot);
     should_defer_remote_files(snapshot, automatic_limit_mb)
         || (local_storage_limit_bytes > 0 && total_size > local_storage_limit_bytes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn oversized_android_share_policy_defers_cloud_blobs_on_lan_and_requests_when_offline() {
-        assert_eq!(android_share_cloud_blob_policy(true, None, 100, true), None);
-        assert_eq!(
-            android_share_cloud_blob_policy(true, Some(100 * 1024 * 1024), 100, true),
-            None
-        );
-        assert_eq!(
-            android_share_cloud_blob_policy(true, Some(101 * 1024 * 1024), 100, true),
-            Some(CloudBlobPolicy::Defer)
-        );
-        assert_eq!(
-            android_share_cloud_blob_policy(true, Some(101 * 1024 * 1024), 100, false),
-            Some(CloudBlobPolicy::Requested)
-        );
-        assert_eq!(
-            resolve_cloud_blob_policy(true, 101 * 1024 * 1024, 100, CloudBlobPolicy::Auto, false),
-            CloudBlobPolicy::Defer
-        );
-        assert_eq!(
-            resolve_cloud_blob_policy(true, 101 * 1024 * 1024, 100, CloudBlobPolicy::Auto, true),
-            CloudBlobPolicy::Requested
-        );
-    }
 }

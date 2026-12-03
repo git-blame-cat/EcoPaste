@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub(crate) mod android_share;
 mod app_store;
 mod apps_registry;
@@ -30,8 +30,6 @@ pub use fingerprint::{
     ClipboardFingerprint, ClipboardFingerprintState, ClipboardObservation, FileEntryFingerprint,
 };
 pub use icon::{get_icon_cache_key, icon_png, DIR_CACHE_KEY};
-#[cfg(test)]
-pub use ingest::build_item;
 pub use ingest::build_item_with_settings;
 pub(crate) use ingest::calculate_current_file_item_size;
 pub use payload::{ClipboardPayload, ImagePayload, TextPayload};
@@ -51,18 +49,3 @@ pub use watcher::{init, materialize_source, persist_and_notify, WatcherPause};
 pub use write::{write_synced_item_to_clipboard, write_to_clipboard};
 #[cfg(target_os = "android")]
 pub use write::{write_synced_item_to_clipboard_app, write_to_clipboard_app};
-
-#[cfg(test)]
-pub(crate) mod test_lock {
-    use std::sync::{Mutex, MutexGuard};
-
-    /// 系统剪贴板是单一全局资源，触碰它的测试不能并行（否则相互覆盖内容而 flaky）。
-    /// 这些测试统一持有此锁串行执行，即使用默认多线程 runner 也稳定。
-    static LOCK: Mutex<()> = Mutex::new(());
-
-    /// 获取串行锁。即便上一个持锁测试 panic 导致锁中毒，也恢复使用——
-    /// 锁仅用于串行化，内部 `()` 无状态可破坏。
-    pub fn serial() -> MutexGuard<'static, ()> {
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}

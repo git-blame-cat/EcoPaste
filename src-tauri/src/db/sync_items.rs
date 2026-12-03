@@ -66,8 +66,6 @@ pub enum OutboxContentLane {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxContentScope {
-    #[cfg(test)]
-    All,
     RealtimeOnly,
     BackfillOnly,
 }
@@ -75,8 +73,6 @@ pub enum OutboxContentScope {
 impl OutboxContentScope {
     fn sql_code(self) -> i64 {
         match self {
-            #[cfg(test)]
-            Self::All => 0,
             Self::RealtimeOnly => 1,
             Self::BackfillOnly => 2,
         }

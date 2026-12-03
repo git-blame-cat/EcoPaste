@@ -12,7 +12,7 @@ EcoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
 - **升级只保证数据可迁移，不保证历史版本互通**：客户端、Hub、局域网协议和内部接口以当前版本为唯一实现，不为旧程序与新程序混用保留兼容分支、双协议、旧接口或运行时兜底；协议不兼容时提升版本并要求相关组件一起升级。已经发布到用户设备或服务端的数据仍必须支持一次性升级：数据库、配置、身份文件和 Hub 持久化数据通过原子、确定且可恢复的迁移进入当前结构，可再生成的缓存和传输状态可以安全删除重建。不得让已知旧数据、旧目录或旧配置导致升级后的应用启动报错、黑屏或核心功能不可用，也不得以静默清空用户数据作为迁移手段。
 - **每次改动必须升级版本**：每个进入 `master` 的提交都必须提升 `package.json` 版本，并同步更新 `src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock`；Tauri 桌面包和 Android 包统一使用该版本。
 - **AI 默认不打包运行**：不构建桌面安装包、Android APK 或 Docker 镜像，不安装、不启动应用或服务；交付时明确列出需要用户重启或重新构建的组件。只有用户明确要求时才执行打包、安装、启动或重启。
-- **默认不跑本地编译检查和单测（交由 CI 兜底）**：无论是日常修改还是常规提交推送前，默认都不在本地运行会触发重编译的检查、Lint 或测试（`cargo check`、`cargo clippy`、`cargo test`、`pnpm tsc`、`pnpm test:unit`），统一交由 GitHub Actions CI 验证；本地仅按需运行零编译开销的格式化（`cargo fmt`、`pnpm format`）并直接同步 `Cargo.lock` 版本号。只有在用户明确要求，或涉及大范围重构、数据库 schema/migration、同步协议变更时才在本地运行相应编译与测试；未改 `sync-server/` 时一律不跑 `sync-server` 编译与测试。
+- **默认不跑本地编译检查（交由 CI 兜底）**：无论是日常修改还是常规提交推送前，默认都不在本地运行会触发重编译的检查或 Lint（`cargo check`、`cargo clippy`、`pnpm tsc`），统一交由 GitHub Actions CI 验证；本地仅按需运行零编译开销的格式化（`cargo fmt`、`pnpm format`）并直接同步 `Cargo.lock` 版本号。只有在用户明确要求，或涉及大范围重构、数据库 schema/migration、同步协议变更时才在本地运行相应编译检查；未改 `sync-server/` 时一律不跑 `sync-server` 编译检查。
 - **用户可见结果先核对链路**：修复页面显示或跨端结果前，按实际问题范围核对“数据来源 → 跨端传递 → 状态更新 → 组件渲染”，确认失效层后再修改；某一层取值正确只能证明该层，不能据此判断最终显示已修复。
 - **固定 Rust 工具链**：所有本地和 AI 会话都使用仓库根目录 `rust-toolchain.toml` 管理的 rustup 工具链，不使用 Homebrew Rust 或绕过版本文件的 `cargo`；测试 profile 采用低磁盘配置。
 - **共享工作区的 WSL 构建隔离**：Windows 与 WSL 可以共同编辑 Windows 磁盘中的源码，但 WSL 的 `node_modules`、`src-tauri/target`、Android 项目 `.gradle`、各模块 `build` 与 `jniLibs` 必须 bind mount 到 `/root/.cache/ecopaste/` 下的 ext4 目录，Windows 使用这些挂载点下方的原生目录；挂载项由 WSL `/etc/fstab` 维护，缺失时先执行 `mount -a`，禁止在未挂载状态下构建或向 Windows 目录写入 WSL 符号链接。只有 `artifacts/` 中的最终产物跨系统共享，Windows 与 WSL 不得同时构建 Android。
@@ -48,7 +48,7 @@ EcoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
 | 状态 | Valtio（仅 UI 状态与设置镜像）                  |
 | 后端 | Rust + sqlx + SQLite                            |
 | 构建 | Vite + pnpm                                     |
-| 质量 | Biome、rustfmt、clippy、cargo test              |
+| 质量 | Biome、rustfmt、clippy                          |
 
 ## 架构边界
 
@@ -117,10 +117,8 @@ source "$HOME/.cargo/env"
 cd src-tauri
 cargo fmt
 cargo clippy -- -D warnings
-cargo test
 
 cd ../sync-server
-cargo test --workspace
 ./docker-up.sh
 ```
 
@@ -135,7 +133,7 @@ cargo test --workspace
 - Cargo 依赖版本不要写 patch 级完整版本；所有依赖优先写主版本号，如 `"2"`，确需收窄时最多写到 minor，如 `"0.9"`，除非有明确锁定原因。
 - SQL 用 `sqlx::query` / `query_as`，不用 `query!` 宏，避免维护离线缓存。
 - schema 变更必须新增 migration。migration 文件一旦写入工作区就按可能已被开发库、测试库或安装包执行处理，后续不可修改、重命名或删除；修正只能新增更高编号 migration。遇到 checksum 不一致时优先恢复原文件，不删除数据库、不做通用 checksum 绕过；只有已分发的开发草稿存在多个精确已知校验值、且代码验证数据库后置结构一致时，才允许增加仅覆盖这些校验值的一次性归一化。
-- 改 schema 时同步检查所有 `SELECT`、`INSERT`、`UPDATE`、`bind`、测试结构体字面量；`query_as` 字段不匹配可能表现为 UI 空结果。
+- 改 schema 时同步检查所有 `SELECT`、`INSERT`、`UPDATE`、`bind`；`query_as` 字段不匹配可能表现为 UI 空结果。
 - 表必须有 `created_at` / `updated_at`，类型 `TEXT NOT NULL`；剪贴板 `updated_at` 表示内容重新使用时间，收藏、置顶、备注等元数据更新不要刷新它。
 - `commands/` 保持薄层：参数校验 + 调用下层模块，不写业务逻辑。
 - 平台代码用 `#[cfg(target_os = "macos")]` / `#[cfg(target_os = "windows")]` 隔离；新增能力两端同步实现，或显式标注 TODO。

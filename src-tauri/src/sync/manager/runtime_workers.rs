@@ -774,7 +774,7 @@ pub(super) fn presence_nonce_changed(previous: Option<u64>, current: Option<u64>
 }
 
 /// Returns every private or link-local IPv4 address on which mDNS should operate.
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(not(target_os = "android"))]
 pub(super) fn lan_multicast_interfaces_v4(address: &EndpointAddr) -> BTreeSet<Ipv4Addr> {
     collect_lan_multicast_interfaces_v4(address.ip_addrs().map(|address| address.ip()))
 }
@@ -791,7 +791,7 @@ pub(super) fn ipv4_direct_addr_filter() -> AddrFilter {
     })
 }
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(not(target_os = "android"))]
 pub(super) fn collect_lan_multicast_interfaces_v4(
     addresses: impl IntoIterator<Item = IpAddr>,
 ) -> BTreeSet<Ipv4Addr> {
@@ -804,7 +804,7 @@ pub(super) fn collect_lan_multicast_interfaces_v4(
         .collect()
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub(super) fn parse_android_lan_multicast_interfaces(value: &str) -> BTreeSet<Ipv4Addr> {
     value
         .split(',')

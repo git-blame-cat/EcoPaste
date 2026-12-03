@@ -27,11 +27,11 @@ pub enum CommandKey {
     AndroidFileOpenFailed,
     AndroidFileOpenUnavailable,
     AndroidFileSaveFailed,
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(target_os = "android")]
     AndroidShareEmpty,
     #[cfg(target_os = "android")]
     AndroidShareFailed,
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(target_os = "android")]
     AndroidShareResult,
     #[cfg(not(target_os = "android"))]
     DragSourceFilesMissing,

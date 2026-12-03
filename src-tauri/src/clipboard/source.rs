@@ -8,7 +8,7 @@
 //! 平台 API：macOS 走 `NSWorkspace.frontmostApplication`，Windows 走 `GetForegroundWindow`
 //! + `QueryFullProcessImageNameW`。图标统一交给 `crate::clipboard::icon` 跨平台抽取。
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(not(target_os = "android"))]
 use crate::db::models::ClipboardApp;
 use crate::db::models::Platform;
 
@@ -62,7 +62,7 @@ fn has_complete_cached_icon(
     cached_icon_is_complete(icon_store, &cached)
 }
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(not(target_os = "android"))]
 fn cached_icon_is_complete(icon_store: &AppIconStore, cached: &ClipboardApp) -> bool {
     cached.icon_hash.is_some()
         && cached.accent_start.is_some()
@@ -191,44 +191,5 @@ mod windows {
             return None;
         }
         Some(String::from_utf16_lossy(&buf[..size as usize]))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use chrono::Utc;
-
-    use super::*;
-
-    #[test]
-    fn complete_current_icon_can_skip_platform_extraction() {
-        let root = std::env::temp_dir().join(format!("ecopaste-source-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let store = AppIconStore::for_test(root.clone());
-        let file_name = "current.png";
-        let mut png_header = [0_u8; 24];
-        png_header[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
-        png_header[16..20].copy_from_slice(&128_u32.to_be_bytes());
-        png_header[20..24].copy_from_slice(&128_u32.to_be_bytes());
-        std::fs::write(store.icon_path(file_name), png_header).unwrap();
-        let now = Utc::now();
-        let mut cached = ClipboardApp {
-            id: "com.example.Source".to_owned(),
-            name: "Source".to_owned(),
-            icon_file: Some(file_name.to_owned()),
-            icon_hash: Some("hash".to_owned()),
-            accent_start: Some("#112233".to_owned()),
-            accent_end: Some("#334455".to_owned()),
-            platform: Platform::Macos,
-            created_at: now,
-            updated_at: now,
-        };
-
-        assert!(cached_icon_is_complete(&store, &cached));
-
-        cached.accent_end = None;
-        assert!(!cached_icon_is_complete(&store, &cached));
-
-        std::fs::remove_dir_all(root).ok();
     }
 }

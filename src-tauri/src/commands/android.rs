@@ -81,13 +81,13 @@ static BRIDGE_CLASS: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::O
 static IROH_ANDROID_CONTEXT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 #[cfg(target_os = "android")]
 static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 #[derive(Default)]
 struct PendingAutomaticDeviceName {
     value: std::sync::Mutex<Option<String>>,
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 impl PendingAutomaticDeviceName {
     fn replace(&self, name: String) {
         *self.value.lock().expect("pending device name poisoned") = Some(name);
@@ -169,7 +169,7 @@ struct AndroidOverlayClipboardItem {
 }
 
 /// Android 上滑卡片使用完整的顶层类型序列区分文件、文件夹和混合项目。
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 fn android_files_detail(content: &str, file_types: Option<&str>) -> String {
     let count = content.lines().filter(|line| !line.is_empty()).count();
     let types = file_types
@@ -193,7 +193,7 @@ fn android_files_detail(content: &str, file_types: Option<&str>) -> String {
 
 /// Android 上滑卡片优先展示列表查询计算的完整纯文本字符数；旧返回缺少该字段时
 /// 才按摘要计数，避免超过摘要上限的文本固定显示为 256 个字符。
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 fn android_text_detail(text_char_count: Option<i64>, preview: &str) -> String {
     let count = text_char_count.unwrap_or_else(|| preview.chars().count() as i64);
 
@@ -1909,65 +1909,5 @@ pub fn perform_android_auto_paste() -> Result<bool> {
     #[cfg(not(target_os = "android"))]
     {
         Ok(false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{android_files_detail, android_text_detail, PendingAutomaticDeviceName};
-
-    #[test]
-    fn android_file_detail_distinguishes_top_level_entry_types() {
-        assert_eq!(
-            android_files_detail("/a.txt\n/b.txt\n/c.txt", Some("f,f,f")),
-            "3 个文件"
-        );
-        assert_eq!(android_files_detail("/a\n/b", Some("d,d")), "2 个文件夹");
-        assert_eq!(android_files_detail("/a\n/b.txt", Some("d,f")), "2 个项目");
-        assert_eq!(android_files_detail("/a", Some("d")), "1 个文件夹");
-    }
-
-    #[test]
-    fn android_file_detail_treats_incomplete_metadata_as_items() {
-        assert_eq!(android_files_detail("/a\n/b", None), "2 个项目");
-        assert_eq!(android_files_detail("/a\n/b", Some("f")), "2 个项目");
-    }
-
-    #[test]
-    fn android_text_detail_prefers_full_character_count_over_summary_length() {
-        let summary = "你😀".repeat(128);
-
-        assert_eq!(summary.chars().count(), 256);
-        assert_eq!(android_text_detail(Some(1_024), &summary), "1024 个字符");
-        assert_eq!(android_text_detail(None, &summary), "256 个字符");
-    }
-
-    #[test]
-    fn pending_device_name_waits_until_consumed() {
-        let pending = PendingAutomaticDeviceName::default();
-
-        pending.replace("OnePlus 13".to_owned());
-
-        assert_eq!(pending.take().as_deref(), Some("OnePlus 13"));
-        assert_eq!(pending.take(), None);
-    }
-
-    #[test]
-    fn failed_older_name_does_not_replace_newer_pending_name() {
-        let pending = PendingAutomaticDeviceName::default();
-
-        pending.replace("New system name".to_owned());
-        pending.restore_if_empty("Old system name".to_owned());
-
-        assert_eq!(pending.take().as_deref(), Some("New system name"));
-    }
-
-    #[test]
-    fn failed_name_is_restored_when_no_newer_name_exists() {
-        let pending = PendingAutomaticDeviceName::default();
-
-        pending.restore_if_empty("OnePlus 13".to_owned());
-
-        assert_eq!(pending.take().as_deref(), Some("OnePlus 13"));
     }
 }

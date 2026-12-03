@@ -10,7 +10,7 @@ mod drag_out;
 mod i18n;
 #[cfg(target_os = "windows")]
 mod keyboard;
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 #[path = "keyboard/search_handoff.rs"]
 mod keyboard_search_handoff;
 mod keystroke;

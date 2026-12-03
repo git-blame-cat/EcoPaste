@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "ecopaste-sync-server"
-version = "0.1.45"
+version = "0.1.46"
 edition = "2024"
 publish = false
 
@@ -22,9 +22,6 @@ subtle = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[dev-dependencies]
-tempfile = "3"
 
 # Keep this fork revision identical to the client workspace.
 [patch.crates-io]

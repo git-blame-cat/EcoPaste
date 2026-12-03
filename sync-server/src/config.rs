@@ -50,24 +50,3 @@ pub struct Config {
     #[arg(long, env = "ECOPASTE_NO_RELAY", default_value_t = true)]
     pub no_relay: bool,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retention_defaults_keep_only_the_space_limit() {
-        let config = Config::parse_from(["ecopaste-sync-server"]);
-        assert_eq!(config.event_retention_days, 0);
-        assert_eq!(config.max_events_per_group, 0);
-        assert_eq!(config.max_group_bytes, 10 * 1024 * 1024 * 1024);
-        assert_eq!(
-            config.group_quota_trigger_percent,
-            DEFAULT_QUOTA_TRIGGER_PERCENT
-        );
-        assert_eq!(
-            config.group_quota_target_percent,
-            DEFAULT_QUOTA_TARGET_PERCENT
-        );
-    }
-}

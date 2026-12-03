@@ -11,7 +11,7 @@ pub fn label(lang: Language, key: Key) -> &'static str {
 }
 
 /// Formats share feedback in the user's configured app language, including partial failures.
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 pub fn share_result(lang: Language, saved: usize, skipped: usize, failed: usize) -> String {
     if saved + skipped + failed == 0 {
         return label(lang, Key::AndroidShareEmpty).to_owned();

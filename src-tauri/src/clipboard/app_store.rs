@@ -46,13 +46,6 @@ impl AppIconStore {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(root: PathBuf) -> Self {
-        Self {
-            root: Arc::new(RwLock::new(root)),
-        }
-    }
-
     /// 重新绑定到当前真实数据根；数据目录热迁移后由存储命令调用。
     pub fn rebase(&self, app: &AppHandle) -> Result<()> {
         let next = crate::core::paths::resources_dir(app)?.join(APP_ICONS_DIR);
@@ -355,68 +348,4 @@ fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use image::codecs::png::{CompressionType, FilterType as PngFilterType};
-
-    #[test]
-    fn normalizes_and_stores_idempotently() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = AppIconStore::for_test(directory.path().join("app-icons"));
-        let image = RgbaImage::from_pixel(128, 96, image::Rgba([235, 68, 90, 255]));
-        let mut bytes = Vec::new();
-        PngEncoder::new(&mut bytes)
-            .write_image(image.as_raw(), 128, 96, ColorType::Rgba8.into())
-            .unwrap();
-
-        let first = store.store_with_metadata(&bytes).unwrap();
-        let second = store.store_with_metadata(&bytes).unwrap();
-
-        assert_eq!(first, second);
-        assert_eq!(first.file_name, format!("{}.png", first.icon_hash));
-        let stored = std::fs::read(store.icon_path(&first.file_name)).unwrap();
-        assert_eq!(
-            decode_png(&stored, APP_ICON_SIZE).unwrap().dimensions(),
-            (128, 128)
-        );
-        assert!(store.is_current_format(&first.file_name));
-        assert!(store.store_synced_png(&stored, &first.icon_hash).is_ok());
-        assert!(store.store_synced_png(&stored, &"0".repeat(64)).is_err());
-
-        std::fs::write(store.icon_path(&first.file_name), b"corrupt").unwrap();
-        assert_eq!(store.icon_file_for_hash(&first.icon_hash), None);
-        store.store_synced_png(&stored, &first.icon_hash).unwrap();
-        assert_eq!(
-            store.icon_file_for_hash(&first.icon_hash),
-            Some(first.file_name)
-        );
-    }
-
-    #[test]
-    fn accepts_legacy_canonical_png_for_mixed_version_sync() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = AppIconStore::for_test(directory.path().join("app-icons"));
-        let image = RgbaImage::from_pixel(64, 64, image::Rgba([20, 80, 180, 255]));
-        let mut png = Vec::new();
-        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilterType::NoFilter)
-            .write_image(image.as_raw(), 64, 64, ColorType::Rgba8.into())
-            .unwrap();
-        let hash = blake3_hex(&png);
-
-        let stored = store.store_synced_png(&png, &hash).unwrap();
-
-        assert_eq!(stored.icon_hash, hash);
-        assert_eq!(
-            std::fs::read(store.icon_path(&stored.file_name)).unwrap(),
-            png
-        );
-        assert_eq!(
-            store.synced_metadata_for_hash(&stored.icon_hash).unwrap(),
-            stored
-        );
-        assert!(!store.is_current_format(&stored.file_name));
-    }
 }

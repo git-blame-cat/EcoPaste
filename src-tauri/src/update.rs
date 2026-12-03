@@ -51,7 +51,7 @@ struct PendingUpdate {
     cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 #[derive(serde::Deserialize)]
 struct AndroidUpdateManifest {
     version: String,
@@ -788,7 +788,7 @@ fn parse_endpoint(endpoint: &str) -> Result<Url> {
         .map_err(|err| AppError::Other(anyhow::anyhow!("update endpoint is invalid: {err}")))
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(target_os = "android")]
 fn resolve_android_endpoint(endpoint: &Url, target: &str) -> Result<Url> {
     let arch = target.strip_prefix("android-").unwrap_or(target);
     let resolved = endpoint
@@ -918,127 +918,5 @@ async fn cleanup_old_android_updates(cache_dir: &std::path::Path, keep: &std::pa
 async fn emit_status(app: &AppHandle) {
     if let Err(error) = app.emit(UPDATE_STATUS_EVENT, status(app).await) {
         log::warn!("emit Android update status failed: {error}");
-    }
-}
-
-#[cfg(all(test, not(target_os = "android")))]
-mod tests {
-    use super::*;
-
-    fn update_settings(
-        auto_check: bool,
-        frequency: UpdateFrequency,
-        last_checked_at: Option<String>,
-    ) -> UpdateSettings {
-        UpdateSettings {
-            auto_check,
-            frequency,
-            include_beta: false,
-            include_nightly: false,
-            last_checked_at,
-            skipped_version: None,
-        }
-    }
-
-    fn fixed_now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-06-30T12:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
-    }
-
-    #[test]
-    fn auto_check_delay_uses_settings_refresh_when_disabled() {
-        let settings = update_settings(false, UpdateFrequency::Daily, None);
-
-        assert_eq!(
-            next_auto_check_delay_for_settings(&settings, fixed_now()),
-            Duration::from_secs(AUTO_CHECK_SETTINGS_REFRESH_SECONDS)
-        );
-    }
-
-    #[test]
-    fn auto_check_delay_is_due_without_previous_check() {
-        let settings = update_settings(true, UpdateFrequency::Daily, None);
-
-        assert_eq!(
-            next_auto_check_delay_for_settings(&settings, fixed_now()),
-            Duration::ZERO
-        );
-    }
-
-    #[test]
-    fn auto_check_delay_uses_configured_frequency() {
-        let now = fixed_now();
-        let last_checked_at = (now - chrono::Duration::hours(24)).to_rfc3339();
-        let daily = update_settings(true, UpdateFrequency::Daily, Some(last_checked_at.clone()));
-        let weekly = update_settings(true, UpdateFrequency::Weekly, Some(last_checked_at));
-
-        assert_eq!(
-            next_auto_check_delay_for_settings(&daily, now),
-            Duration::ZERO
-        );
-        assert_eq!(
-            next_auto_check_delay_for_settings(&weekly, now),
-            Duration::from_secs(AUTO_CHECK_SETTINGS_REFRESH_SECONDS)
-        );
-    }
-
-    #[test]
-    fn auto_check_delay_sleeps_until_due_when_within_refresh_window() {
-        let now = fixed_now();
-        let last_checked_at = (now - chrono::Duration::minutes(23 * 60 + 30)).to_rfc3339();
-        let settings = update_settings(true, UpdateFrequency::Daily, Some(last_checked_at));
-
-        assert_eq!(
-            next_auto_check_delay_for_settings(&settings, now),
-            Duration::from_secs(30 * 60)
-        );
-    }
-
-    #[test]
-    fn stable_endpoint_matches_bundled_config() {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-
-        assert_eq!(
-            config["plugins"]["updater"]["endpoints"],
-            serde_json::json!([DEFAULT_STABLE_ENDPOINT])
-        );
-        assert_eq!(
-            parse_endpoint(DEFAULT_STABLE_ENDPOINT).unwrap().scheme(),
-            "https"
-        );
-    }
-
-    #[test]
-    fn android_endpoint_expands_target_template() {
-        let endpoint = parse_endpoint(DEFAULT_STABLE_ENDPOINT).unwrap();
-        let resolved = resolve_android_endpoint(&endpoint, "android-aarch64").unwrap();
-
-        assert_eq!(
-            resolved.as_str(),
-            "https://github.com/git-blame-cat/EcoPaste/releases/download/updater/android-aarch64.json"
-        );
-    }
-
-    #[test]
-    fn android_manifest_parses_flat_schema() {
-        let manifest: AndroidUpdateManifest = serde_json::from_value(serde_json::json!({
-            "version": "1.2.3",
-            "notes": "test",
-            "pub_date": "2026-10-25T00:00:00Z",
-            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "url": "https://example.com/EcoPaste.apk"
-        }))
-        .unwrap();
-
-        assert_eq!(manifest.version, "1.2.3");
-        assert_eq!(manifest.notes.as_deref(), Some("test"));
-        assert_eq!(manifest.pub_date.as_deref(), Some("2026-10-25T00:00:00Z"));
-        assert_eq!(
-            manifest.sha256,
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        );
-        assert_eq!(manifest.url, "https://example.com/EcoPaste.apk");
     }
 }

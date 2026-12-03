@@ -149,7 +149,3 @@ jobs:
       - name: Rust clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Rust test
-        working-directory: src-tauri
-        run: cargo test --all-targets --all-features

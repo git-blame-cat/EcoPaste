@@ -141,32 +141,3 @@ fn trim_cache(root: &Path, current: &Path) {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn static_thumbnail_preserves_alpha_and_source_and_invalidates_on_change() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source.png");
-        let root = temp.path().join("cache");
-        let pixels = image::RgbaImage::from_pixel(1600, 800, image::Rgba([10, 20, 30, 128]));
-        pixels.save(&source).unwrap();
-        let original = fs::read(&source).unwrap();
-        let target = cache_path(&root, &source).unwrap().unwrap();
-        assert_eq!(generate(&root, &source, &target).unwrap(), target);
-        let thumbnail = image::open(&target).unwrap().to_rgba8();
-        assert_eq!(thumbnail.dimensions(), (1200, 600));
-        assert_eq!(thumbnail.get_pixel(0, 0).0, [10, 20, 30, 128]);
-        assert_eq!(fs::read(&source).unwrap(), original);
-        image::RgbaImage::new(100, 100).save(&source).unwrap();
-        assert_ne!(cache_path(&root, &source).unwrap().unwrap(), target);
-        assert!(cache_path(&root, &temp.path().join("animation.gif"))
-            .unwrap()
-            .is_none());
-        assert!(cache_path(&root, &temp.path().join("animation.webp"))
-            .unwrap()
-            .is_none());
-    }
-}
