@@ -11,7 +11,7 @@ use ecopaste_sync_protocol::{
 };
 use sqlx::{
     Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use subtle::ConstantTimeEq;
 
@@ -80,14 +80,19 @@ impl Repository {
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(std::time::Duration::from_secs(5));
-        let pool = SqlitePool::connect_with(options)
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .pragma("cache_size", "-16384")
+            .pragma("temp_store", "MEMORY");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(16)
+            .connect_with(options)
             .await
             .with_context(|| format!("open SQLite database at {}", path.display()))?;
         sqlx::migrate!("./migrations")
             .run(&pool)
             .await
             .context("apply sync hub migrations")?;
+        let _ = sqlx::query("PRAGMA optimize=0x10002").execute(&pool).await;
 
         Ok(Self { pool })
     }
@@ -448,6 +453,9 @@ impl Repository {
             validate_identifier("origin_device_id", &write.origin_device_id)?;
             if write.nonce.len() != 24 || write.ciphertext.is_empty() {
                 bail!("invalid encrypted item snapshot");
+            }
+            if !write.inline_blobs.is_empty() {
+                bail!("inline blobs are only supported over LAN");
             }
             let mut content_blobs = if write.deleted {
                 Vec::new()
@@ -1540,6 +1548,7 @@ mod tests {
             ciphertext: vec![2; 64],
             blob_ids: Vec::new(),
             optional_blob_ids: Vec::new(),
+            inline_blobs: Vec::new(),
         }
     }
 

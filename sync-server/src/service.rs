@@ -1066,6 +1066,8 @@ impl HubService {
                 let mut changes = self.group_changes(&group_id).await;
                 let (mut latest_seq, mut latest_removed_at_ms) =
                     self.repository.group_watermarks(&group_id).await?;
+                let mut pushed_seq = latest_seq.max(after_seq);
+                let mut pushed_removed_at_ms = latest_removed_at_ms.max(after_removed_at_ms);
                 self.repository
                     .touch_device(&group_id, remote_endpoint_id)
                     .await?;
@@ -1077,7 +1079,12 @@ impl HubService {
                         FRAME_WRITE_TIMEOUT,
                         write_frame(
                             send,
-                            &cloud_changed_response(latest_seq, latest_removed_at_ms),
+                            &cloud_changed_response(
+                                latest_seq,
+                                latest_removed_at_ms,
+                                0,
+                                Vec::new(),
+                            ),
                         ),
                     )
                     .await
@@ -1100,26 +1107,64 @@ impl HubService {
                                 changes.changed(),
                             ) => matches!(result, Ok(Ok(()))),
                         };
+                        let mut cursor_from_seq = 0_u64;
+                        let mut inline_items = Vec::new();
                         if changed {
-                            (latest_seq, latest_removed_at_ms) =
+                            let (next_seq, next_removed_at_ms) =
                                 self.repository.group_watermarks(&group_id).await?;
+                            latest_removed_at_ms = next_removed_at_ms;
+                            if next_seq > pushed_seq && next_removed_at_ms <= pushed_removed_at_ms {
+                                let window = self
+                                    .repository
+                                    .list_items_window(
+                                        &group_id,
+                                        pushed_seq,
+                                        None,
+                                        None,
+                                        ecopaste_sync_protocol::WATCH_INLINE_MAX_ITEMS,
+                                    )
+                                    .await?;
+                                latest_seq = window.latest_seq.max(next_seq);
+                                let inline_bytes =
+                                    window.items.iter().fold(0_usize, |acc, item| {
+                                        acc.saturating_add(item.nonce.len() + item.ciphertext.len())
+                                    });
+                                if !window.items.is_empty()
+                                    && !window.had_more
+                                    && window.pruned_through_seq <= pushed_seq
+                                    && inline_bytes
+                                        <= ecopaste_sync_protocol::WATCH_INLINE_MAX_BYTES
+                                {
+                                    cursor_from_seq = pushed_seq;
+                                    inline_items = window.items;
+                                }
+                            } else {
+                                latest_seq = next_seq;
+                            }
                         }
                         self.repository
                             .touch_device(&group_id, remote_endpoint_id)
                             .await?;
                         let write_started_at = Instant::now();
+                        let inline_count = inline_items.len();
+                        let response_seq = latest_seq.max(after_seq);
+                        let response_removed_at_ms = latest_removed_at_ms.max(after_removed_at_ms);
                         tokio::time::timeout(
                             FRAME_WRITE_TIMEOUT,
                             write_frame(
                                 send,
                                 &cloud_changed_response(
-                                    latest_seq.max(after_seq),
-                                    latest_removed_at_ms.max(after_removed_at_ms),
+                                    response_seq,
+                                    response_removed_at_ms,
+                                    cursor_from_seq,
+                                    inline_items,
                                 ),
                             ),
                         )
                         .await
                         .context("write watch response timeout")??;
+                        pushed_seq = pushed_seq.max(response_seq);
+                        pushed_removed_at_ms = pushed_removed_at_ms.max(response_removed_at_ms);
                         if changed {
                             info!(
                                 group_ref = %group_ref,
@@ -1128,6 +1173,7 @@ impl HubService {
                                 notification_version = *changes.borrow(),
                                 latest_seq,
                                 latest_removed_at_ms,
+                                inline_count,
                                 sent_at_ms = now_ms(),
                                 write_ms = write_started_at.elapsed().as_millis(),
                                 "cloud watch notification sent"
@@ -1435,11 +1481,18 @@ fn blob_log_ref(blob_id: &str) -> &str {
     blob_id.get(..12).unwrap_or(blob_id)
 }
 
-fn cloud_changed_response(latest_seq: u64, latest_removed_at_ms: i64) -> Response {
+fn cloud_changed_response(
+    latest_seq: u64,
+    latest_removed_at_ms: i64,
+    cursor_from_seq: u64,
+    items: Vec<ecopaste_sync_protocol::SyncItemRecord>,
+) -> Response {
     Response::CloudChanged {
         latest_seq,
         latest_removed_at_ms,
         server_version: env!("CARGO_PKG_VERSION").to_owned(),
+        cursor_from_seq,
+        items,
     }
 }
 
@@ -1466,6 +1519,7 @@ mod tests {
             ciphertext: vec![2; ciphertext_len],
             blob_ids: Vec::new(),
             optional_blob_ids: Vec::new(),
+            inline_blobs: Vec::new(),
         }
     }
 

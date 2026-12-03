@@ -96,6 +96,7 @@ async fn per_item_snapshots_cas_blobs_and_watch_round_trip() -> Result<()> {
         ciphertext: vec![2; 128],
         blob_ids: Vec::new(),
         optional_blob_ids: vec![source_icon_id.clone()],
+        inline_blobs: Vec::new(),
     };
     let Response::CloudSynced {
         accepted,
@@ -138,6 +139,7 @@ async fn per_item_snapshots_cas_blobs_and_watch_round_trip() -> Result<()> {
         ciphertext: vec![4; 128],
         blob_ids: Vec::new(),
         optional_blob_ids: Vec::new(),
+        inline_blobs: Vec::new(),
     };
     let removed_device = RemovedDevice {
         device_id: "device_removed".into(),
@@ -411,6 +413,7 @@ async fn per_item_snapshots_cas_blobs_and_watch_round_trip() -> Result<()> {
         ciphertext: vec![6; 128],
         blob_ids: vec![source_icon_id.clone(), missing_blob_id],
         optional_blob_ids: Vec::new(),
+        inline_blobs: Vec::new(),
     };
     let Response::CloudSynced {
         accepted: item_3_accepted,

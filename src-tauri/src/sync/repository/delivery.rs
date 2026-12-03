@@ -158,6 +158,278 @@ pub async fn reusable_content_object(
     }))
 }
 
+/// Per-target monotonic outbound push watermarks; zero unpushed ready items exist at or below
+/// each cursor for its corresponding lane.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TargetPushCursors {
+    pub realtime: i64,
+    pub backfill: i64,
+}
+
+/// Reads the persisted outbound push watermarks for one target (`'cloud'` or `'peer:<id>'`).
+pub(super) async fn load_target_push_cursors(
+    pool: &SqlitePool,
+    target_id: &str,
+) -> Result<TargetPushCursors> {
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT realtime_push_cursor, backfill_push_cursor FROM sync_target_cursors WHERE target_id = ?",
+    )
+    .bind(target_id)
+    .fetch_optional(pool)
+    .await
+    .context("read sync target push cursors")?;
+    Ok(row
+        .map(|(realtime, backfill)| TargetPushCursors {
+            realtime: realtime.max(0),
+            backfill: backfill.max(0),
+        })
+        .unwrap_or_default())
+}
+
+/// Reads persisted outbound push watermarks for one target inside an active transaction.
+async fn load_target_push_cursors_on(
+    connection: &mut SqliteConnection,
+    target_id: &str,
+) -> Result<TargetPushCursors> {
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT realtime_push_cursor, backfill_push_cursor FROM sync_target_cursors WHERE target_id = ?",
+    )
+    .bind(target_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .context("read sync target push cursors in transaction")?;
+    Ok(row
+        .map(|(realtime, backfill)| TargetPushCursors {
+            realtime: realtime.max(0),
+            backfill: backfill.max(0),
+        })
+        .unwrap_or_default())
+}
+
+/// Rewinds cached push watermarks when an older `local_seq` becomes ready or is manually re-queued.
+async fn rewind_push_cursors_on(
+    connection: &mut SqliteConnection,
+    target_id: Option<&str>,
+    local_seq: i64,
+    now: chrono::DateTime<Utc>,
+) -> Result<()> {
+    if local_seq <= 0 {
+        return Ok(());
+    }
+    let rewind_to = local_seq.saturating_sub(1);
+    if let Some(target_id) = target_id {
+        sqlx::query(
+            r#"
+            UPDATE sync_target_cursors
+            SET realtime_push_cursor = MIN(realtime_push_cursor, ?),
+                backfill_push_cursor = MIN(backfill_push_cursor, ?),
+                updated_at = ?
+            WHERE target_id = ?
+              AND (realtime_push_cursor >= ? OR backfill_push_cursor >= ?)
+            "#,
+        )
+        .bind(rewind_to)
+        .bind(rewind_to)
+        .bind(now)
+        .bind(target_id)
+        .bind(local_seq)
+        .bind(local_seq)
+        .execute(&mut *connection)
+        .await
+        .context("rewind single sync target push cursor")?;
+    } else {
+        sqlx::query(
+            r#"
+            UPDATE sync_target_cursors
+            SET realtime_push_cursor = MIN(realtime_push_cursor, ?),
+                backfill_push_cursor = MIN(backfill_push_cursor, ?),
+                updated_at = ?
+            WHERE realtime_push_cursor >= ? OR backfill_push_cursor >= ?
+            "#,
+        )
+        .bind(rewind_to)
+        .bind(rewind_to)
+        .bind(now)
+        .bind(local_seq)
+        .bind(local_seq)
+        .execute(&mut *connection)
+        .await
+        .context("rewind all sync target push cursors")?;
+    }
+    Ok(())
+}
+
+/// Advances one target's push watermark monotonically when a lane has drained past `new_cursor`.
+async fn advance_target_push_cursor_on(
+    connection: &mut SqliteConnection,
+    target_id: &str,
+    realtime_cursor: i64,
+    backfill_cursor: i64,
+    now: chrono::DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO sync_target_cursors (
+            target_id, realtime_push_cursor, backfill_push_cursor, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(target_id) DO UPDATE SET
+            realtime_push_cursor = MAX(sync_target_cursors.realtime_push_cursor, excluded.realtime_push_cursor),
+            backfill_push_cursor = MAX(sync_target_cursors.backfill_push_cursor, excluded.backfill_push_cursor),
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(target_id)
+    .bind(realtime_cursor.max(0))
+    .bind(backfill_cursor.max(0))
+    .bind(now)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .context("advance sync target push cursor")?;
+    Ok(())
+}
+
+/// Advances both realtime and backfill cursors for `target_id` inside the ack commit transaction
+/// up to just below the lowest still-unpushed ready item (or the lane max when drained).
+async fn try_advance_target_cursors_after_ack_on(
+    connection: &mut SqliteConnection,
+    target_id: &str,
+    now: chrono::DateTime<Utc>,
+) -> Result<()> {
+    let current = load_target_push_cursors_on(connection, target_id).await?;
+    let next_realtime =
+        compute_lane_cursor_on(connection, target_id, current.realtime, true).await?;
+    let next_backfill =
+        compute_lane_cursor_on(connection, target_id, current.backfill, false).await?;
+    if next_realtime > current.realtime || next_backfill > current.backfill {
+        advance_target_push_cursor_on(connection, target_id, next_realtime, next_backfill, now)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn compute_lane_cursor_on(
+    connection: &mut SqliteConnection,
+    target_id: &str,
+    current_cursor: i64,
+    realtime: bool,
+) -> Result<i64> {
+    let min_unpushed: Option<i64> = if realtime {
+        sqlx::query_scalar(
+            r#"
+            SELECT MIN(s.local_seq)
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = ?
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > ?
+              AND (s.history_backfill = 0 OR s.manual_share = 1)
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            "#,
+        )
+        .bind(target_id)
+        .bind(current_cursor)
+        .fetch_one(&mut *connection)
+        .await
+        .context("check remaining unpushed realtime sync items")?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT MIN(s.local_seq)
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = ?
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > ?
+              AND s.history_backfill = 1
+              AND s.manual_share = 0
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            "#,
+        )
+        .bind(target_id)
+        .bind(current_cursor)
+        .fetch_one(&mut *connection)
+        .await
+        .context("check remaining unpushed backfill sync items")?
+    };
+
+    if let Some(min_seq) = min_unpushed {
+        return Ok(current_cursor.max(min_seq.saturating_sub(1)));
+    }
+
+    let max_seq: Option<i64> = if realtime {
+        sqlx::query_scalar(
+            r#"
+            SELECT MAX(local_seq)
+            FROM sync_items
+            WHERE prep_state = 'ready'
+              AND has_payload = 1
+              AND item_key IS NOT NULL
+              AND local_seq > 0
+              AND local_seq > ?
+              AND (history_backfill = 0 OR manual_share = 1)
+            "#,
+        )
+        .bind(current_cursor)
+        .fetch_one(&mut *connection)
+        .await
+        .context("read max ready realtime local_seq")?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT MAX(local_seq)
+            FROM sync_items
+            WHERE prep_state = 'ready'
+              AND has_payload = 1
+              AND item_key IS NOT NULL
+              AND local_seq > 0
+              AND local_seq > ?
+              AND history_backfill = 1
+              AND manual_share = 0
+            "#,
+        )
+        .bind(current_cursor)
+        .fetch_one(&mut *connection)
+        .await
+        .context("read max ready backfill local_seq")?
+    };
+    Ok(current_cursor.max(max_seq.unwrap_or(current_cursor)))
+}
+
+async fn upsert_item_payload_on(
+    connection: &mut SqliteConnection,
+    sync_key: &str,
+    nonce: &[u8],
+    ciphertext: &[u8],
+    now: chrono::DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO sync_item_payloads (sync_key, nonce, ciphertext, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(sync_key) DO UPDATE SET
+            nonce = excluded.nonce,
+            ciphertext = excluded.ciphertext,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(sync_key)
+    .bind(nonce)
+    .bind(ciphertext)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .context("upsert encrypted sync item payload")?;
+    Ok(())
+}
+
 /// Loads one `sync_items` row with full CRDT version vectors and optional encrypted payload.
 pub async fn load_sync_item_meta(
     pool: &SqlitePool,
@@ -165,16 +437,17 @@ pub async fn load_sync_item_meta(
 ) -> Result<Option<StoredSyncItemMeta>> {
     let row = sqlx::query(
         r#"
-        SELECT sync_key, item_key, item_id, origin, origin_device_id, source_revision,
-               content_identity, kind, is_sensitive, deleted, protected,
-               content_seq, content_device_id, presence_seq, presence_device_id,
-               favorite_seq, favorite_device_id, pinned_seq, pinned_device_id,
-               note_seq, note_device_id, is_present, is_favorite, is_pinned, note,
-               local_seq, hub_rev, payload_updated_at_ms, prep_state, history_backfill,
-               manual_share, nonce, ciphertext, local_state, remote_file_state,
-               needs_blob_pull
-        FROM sync_items
-        WHERE sync_key = ?
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+               s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
+               s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
+               s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
+               s.note_seq, s.note_device_id, s.is_present, s.is_favorite, s.is_pinned, s.note,
+               s.local_seq, s.hub_rev, s.payload_updated_at_ms, s.prep_state, s.history_backfill,
+               s.manual_share, p.nonce, p.ciphertext, s.local_state, s.remote_file_state,
+               s.needs_blob_pull
+        FROM sync_items s
+        LEFT JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+        WHERE s.sync_key = ?
         "#,
     )
     .bind(sync_key)
@@ -190,16 +463,17 @@ pub async fn load_sync_item_meta_by_item_key(
 ) -> Result<Option<StoredSyncItemMeta>> {
     let row = sqlx::query(
         r#"
-        SELECT sync_key, item_key, item_id, origin, origin_device_id, source_revision,
-               content_identity, kind, is_sensitive, deleted, protected,
-               content_seq, content_device_id, presence_seq, presence_device_id,
-               favorite_seq, favorite_device_id, pinned_seq, pinned_device_id,
-               note_seq, note_device_id, is_present, is_favorite, is_pinned, note,
-               local_seq, hub_rev, payload_updated_at_ms, prep_state, history_backfill,
-               manual_share, nonce, ciphertext, local_state, remote_file_state,
-               needs_blob_pull
-        FROM sync_items
-        WHERE item_key = ?
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+               s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
+               s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
+               s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
+               s.note_seq, s.note_device_id, s.is_present, s.is_favorite, s.is_pinned, s.note,
+               s.local_seq, s.hub_rev, s.payload_updated_at_ms, s.prep_state, s.history_backfill,
+               s.manual_share, p.nonce, p.ciphertext, s.local_state, s.remote_file_state,
+               s.needs_blob_pull
+        FROM sync_items s
+        LEFT JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+        WHERE s.item_key = ?
         "#,
     )
     .bind(item_key)
@@ -215,16 +489,17 @@ pub async fn load_sync_item_meta_by_item_id(
 ) -> Result<Option<StoredSyncItemMeta>> {
     let row = sqlx::query(
         r#"
-        SELECT sync_key, item_key, item_id, origin, origin_device_id, source_revision,
-               content_identity, kind, is_sensitive, deleted, protected,
-               content_seq, content_device_id, presence_seq, presence_device_id,
-               favorite_seq, favorite_device_id, pinned_seq, pinned_device_id,
-               note_seq, note_device_id, is_present, is_favorite, is_pinned, note,
-               local_seq, hub_rev, payload_updated_at_ms, prep_state, history_backfill,
-               manual_share, nonce, ciphertext, local_state, remote_file_state,
-               needs_blob_pull
-        FROM sync_items
-        WHERE item_id = ?
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+               s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
+               s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
+               s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
+               s.note_seq, s.note_device_id, s.is_present, s.is_favorite, s.is_pinned, s.note,
+               s.local_seq, s.hub_rev, s.payload_updated_at_ms, s.prep_state, s.history_backfill,
+               s.manual_share, p.nonce, p.ciphertext, s.local_state, s.remote_file_state,
+               s.needs_blob_pull
+        FROM sync_items s
+        LEFT JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+        WHERE s.item_id = ?
         "#,
     )
     .bind(item_id)
@@ -351,8 +626,7 @@ pub async fn commit_prepared_item(
             prep_error = NULL,
             prep_attempts = 0,
             next_prep_at = NULL,
-            nonce = ?,
-            ciphertext = ?,
+            has_payload = 1,
             needs_blob_pull = CASE WHEN ? = 1 THEN 0 ELSE needs_blob_pull END,
             updated_at = ?
         WHERE sync_key = ?
@@ -382,14 +656,21 @@ pub async fn commit_prepared_item(
     .bind(payload_updated_at_ms)
     .bind(payload_updated_at_ms)
     .bind(requested_policy)
-    .bind(commit.nonce)
-    .bind(commit.ciphertext)
     .bind(deleted)
     .bind(now)
     .bind(commit.sync_key)
     .execute(&mut *transaction)
     .await
     .context("commit encrypted sync item snapshot")?;
+    upsert_item_payload_on(
+        &mut transaction,
+        commit.sync_key,
+        commit.nonce,
+        commit.ciphertext,
+        now,
+    )
+    .await?;
+    rewind_push_cursors_on(&mut transaction, None, current_seq, now).await?;
 
     // Preserve any existing `cloud_available` flags for unchanged blob_ids.
     let existing_cloud_blobs: HashSet<String> = sqlx::query_scalar(
@@ -511,98 +792,186 @@ pub async fn pending_outbound_writes(
     let is_cloud = target_id == CLOUD_TARGET;
     let effective_limit = limit.max(1);
     let realtime_fetch_limit = i64::from(effective_limit) + 1;
+    let cursors = load_target_push_cursors(pool, target_id).await?;
 
-    let mut rows = sqlx::query(
+    let realtime_high: Option<i64> = sqlx::query_scalar(
         r#"
-        SELECT s.sync_key, s.item_key, s.hub_rev, s.local_seq,
-               COALESCE(s.origin_device_id, '') AS origin_device_id,
-               s.payload_updated_at_ms, s.deleted, s.protected,
-               s.nonce, s.ciphertext
-        FROM sync_items s
-        LEFT JOIN sync_item_targets t
-          ON t.sync_key = s.sync_key AND t.target_id = ?
-        WHERE s.prep_state = 'ready'
-          AND s.local_seq > 0
-          AND s.item_key IS NOT NULL
-          AND s.nonce IS NOT NULL
-          AND s.ciphertext IS NOT NULL
-          AND (s.history_backfill = 0 OR s.manual_share = 1)
-          AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
-        ORDER BY s.manual_share DESC,
-                 s.payload_updated_at_ms DESC,
-                 s.local_seq DESC
-        LIMIT ?
+        SELECT MAX(local_seq)
+        FROM sync_items
+        WHERE prep_state = 'ready'
+          AND has_payload = 1
+          AND item_key IS NOT NULL
+          AND local_seq > 0
+          AND local_seq > ?
+          AND (history_backfill = 0 OR manual_share = 1)
         "#,
     )
-    .bind(target_id)
-    .bind(realtime_fetch_limit)
-    .fetch_all(pool)
+    .bind(cursors.realtime)
+    .fetch_one(pool)
     .await
-    .context("query pending realtime outbound sync item writes")?;
+    .context("probe max ready realtime local_seq")?;
 
+    let mut rows = if realtime_high.is_some() {
+        sqlx::query(
+            r#"
+            SELECT s.sync_key, s.item_key, s.hub_rev, s.local_seq,
+                   COALESCE(s.origin_device_id, '') AS origin_device_id,
+                   s.payload_updated_at_ms, s.deleted, s.protected,
+                   p.nonce, p.ciphertext
+            FROM sync_items s
+            JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = ?
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > ?
+              AND (s.history_backfill = 0 OR s.manual_share = 1)
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            ORDER BY s.manual_share DESC,
+                     s.payload_updated_at_ms DESC,
+                     s.local_seq DESC
+            LIMIT ?
+            "#,
+        )
+        .bind(target_id)
+        .bind(cursors.realtime)
+        .bind(realtime_fetch_limit)
+        .fetch_all(pool)
+        .await
+        .context("query pending realtime outbound sync item writes")?
+    } else {
+        Vec::new()
+    };
+
+    let mut should_reconcile_cursors = realtime_high.is_some() && rows.is_empty();
     let has_more = if !rows.is_empty() {
         let truncated = rows.len() > usize::from(effective_limit);
         rows.truncate(usize::from(effective_limit));
         if truncated {
             true
         } else {
-            sqlx::query_scalar::<_, bool>(
+            let backfill_high: Option<i64> = sqlx::query_scalar(
                 r#"
-                SELECT EXISTS (
-                    SELECT 1
-                    FROM sync_items s
-                    LEFT JOIN sync_item_targets t
-                      ON t.sync_key = s.sync_key AND t.target_id = ?
-                    WHERE s.prep_state = 'ready'
-                      AND s.local_seq > 0
-                      AND s.item_key IS NOT NULL
-                      AND s.nonce IS NOT NULL
-                      AND s.ciphertext IS NOT NULL
-                      AND s.history_backfill = 1
-                      AND s.manual_share = 0
-                      AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+                SELECT MAX(local_seq)
+                FROM sync_items
+                WHERE prep_state = 'ready'
+                  AND has_payload = 1
+                  AND item_key IS NOT NULL
+                  AND local_seq > 0
+                  AND local_seq > ?
+                  AND history_backfill = 1
+                  AND manual_share = 0
+                "#,
+            )
+            .bind(cursors.backfill)
+            .fetch_one(pool)
+            .await
+            .context("probe max ready backfill local_seq")?;
+            if backfill_high.is_none() {
+                false
+            } else {
+                let has_backfill = sqlx::query_scalar::<_, bool>(
+                    r#"
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM sync_items s
+                        LEFT JOIN sync_item_targets t
+                          ON t.sync_key = s.sync_key AND t.target_id = ?
+                        WHERE s.prep_state = 'ready'
+                          AND s.has_payload = 1
+                          AND s.item_key IS NOT NULL
+                          AND s.local_seq > 0
+                          AND s.local_seq > ?
+                          AND s.history_backfill = 1
+                          AND s.manual_share = 0
+                          AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+                    )
+                    "#,
                 )
+                .bind(target_id)
+                .bind(cursors.backfill)
+                .fetch_one(pool)
+                .await
+                .context("check remaining backfill outbound writes")?;
+                if !has_backfill {
+                    should_reconcile_cursors = true;
+                }
+                has_backfill
+            }
+        }
+    } else {
+        let backfill_high: Option<i64> = sqlx::query_scalar(
+            r#"
+            SELECT MAX(local_seq)
+            FROM sync_items
+            WHERE prep_state = 'ready'
+              AND has_payload = 1
+              AND item_key IS NOT NULL
+              AND local_seq > 0
+              AND local_seq > ?
+              AND history_backfill = 1
+              AND manual_share = 0
+            "#,
+        )
+        .bind(cursors.backfill)
+        .fetch_one(pool)
+        .await
+        .context("probe max ready backfill local_seq")?;
+
+        let backfill_limit = effective_limit.min(BACKFILL_CONTROL_BATCH_LIMIT);
+        if backfill_high.is_some() {
+            let backfill_fetch_limit = i64::from(backfill_limit) + 1;
+            rows = sqlx::query(
+                r#"
+                SELECT s.sync_key, s.item_key, s.hub_rev, s.local_seq,
+                       COALESCE(s.origin_device_id, '') AS origin_device_id,
+                       s.payload_updated_at_ms, s.deleted, s.protected,
+                       p.nonce, p.ciphertext
+                FROM sync_items s
+                JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+                LEFT JOIN sync_item_targets t
+                  ON t.sync_key = s.sync_key AND t.target_id = ?
+                WHERE s.prep_state = 'ready'
+                  AND s.has_payload = 1
+                  AND s.item_key IS NOT NULL
+                  AND s.local_seq > 0
+                  AND s.local_seq > ?
+                  AND s.history_backfill = 1
+                  AND s.manual_share = 0
+                  AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+                ORDER BY s.payload_updated_at_ms DESC,
+                         s.local_seq DESC
+                LIMIT ?
                 "#,
             )
             .bind(target_id)
-            .fetch_one(pool)
+            .bind(cursors.backfill)
+            .bind(backfill_fetch_limit)
+            .fetch_all(pool)
             .await
-            .context("check remaining backfill outbound writes")?
+            .context("query pending backfill outbound sync item writes")?;
+            if rows.is_empty() {
+                should_reconcile_cursors = true;
+            }
         }
-    } else {
-        let backfill_limit = effective_limit.min(BACKFILL_CONTROL_BATCH_LIMIT);
-        let backfill_fetch_limit = i64::from(backfill_limit) + 1;
-        rows = sqlx::query(
-            r#"
-            SELECT s.sync_key, s.item_key, s.hub_rev, s.local_seq,
-                   COALESCE(s.origin_device_id, '') AS origin_device_id,
-                   s.payload_updated_at_ms, s.deleted, s.protected,
-                   s.nonce, s.ciphertext
-            FROM sync_items s
-            LEFT JOIN sync_item_targets t
-              ON t.sync_key = s.sync_key AND t.target_id = ?
-            WHERE s.prep_state = 'ready'
-              AND s.local_seq > 0
-              AND s.item_key IS NOT NULL
-              AND s.nonce IS NOT NULL
-              AND s.ciphertext IS NOT NULL
-              AND s.history_backfill = 1
-              AND s.manual_share = 0
-              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
-            ORDER BY s.payload_updated_at_ms DESC,
-                     s.local_seq DESC
-            LIMIT ?
-            "#,
-        )
-        .bind(target_id)
-        .bind(backfill_fetch_limit)
-        .fetch_all(pool)
-        .await
-        .context("query pending backfill outbound sync item writes")?;
         let truncated = rows.len() > usize::from(backfill_limit);
         rows.truncate(usize::from(backfill_limit));
         truncated
     };
+
+    if should_reconcile_cursors {
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .context("begin advancing drained sync target push cursors")?;
+        try_advance_target_cursors_after_ack_on(&mut transaction, target_id, Utc::now()).await?;
+        transaction
+            .commit()
+            .await
+            .context("commit drained sync target push cursors")?;
+    }
 
     if rows.is_empty() {
         return Ok(PendingOutboundBatch {
@@ -660,9 +1029,74 @@ pub async fn pending_outbound_writes(
             ciphertext: row.try_get("ciphertext")?,
             blob_ids,
             optional_blob_ids,
+            inline_blobs: Vec::new(),
         });
     }
     Ok(PendingOutboundBatch { writes, has_more })
+}
+
+/// Loads local single-image blob candidates eligible for 1-RTT LAN inline delivery.
+pub async fn load_inline_image_candidates(
+    pool: &SqlitePool,
+    item_keys: &[String],
+    max_bytes: usize,
+) -> Result<HashMap<String, StoredBlob>> {
+    if item_keys.is_empty() || max_bytes == 0 {
+        return Ok(HashMap::new());
+    }
+    let mut query = sqlx::QueryBuilder::new(
+        r#"
+        SELECT s.item_key, b.blob_id, b.encrypted_path, b.size, b.source_path,
+               b.source_is_directory, b.stream_nonce
+        FROM sync_items s
+        JOIN sync_item_blobs b ON b.sync_key = s.sync_key
+        WHERE s.item_key IN (
+        "#,
+    );
+    let mut separated = query.separated(", ");
+    for item_key in item_keys {
+        separated.push_bind(item_key);
+    }
+    query
+        .push(
+            r#"
+        )
+          AND s.kind = 'image'
+          AND s.deleted = 0
+          AND b.role = 'image'
+          AND b.optional = 0
+          AND b.local_available = 1
+          AND b.stream_commitment = 0
+          AND b.size > 0
+          AND b.size <= 
+        "#,
+        )
+        .push_bind(i64::try_from(max_bytes).unwrap_or(i64::MAX));
+
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .context("load inline LAN image blob candidates")?;
+    let mut candidates = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let item_key: String = row.try_get("item_key")?;
+        let raw_encrypted_path: String = row.try_get("encrypted_path")?;
+        let encrypted_path = if raw_encrypted_path.is_empty() {
+            super::super::manager::SYNC_STAGING_DIR.to_owned()
+        } else {
+            raw_encrypted_path
+        };
+        candidates.entry(item_key).or_insert(StoredBlob {
+            blob_id: row.try_get("blob_id")?,
+            encrypted_path,
+            size: u64::try_from(row.try_get::<i64, _>("size")?).unwrap_or(0),
+            source_path: row.try_get("source_path")?,
+            source_is_directory: row.try_get("source_is_directory")?,
+            stream_nonce: row.try_get("stream_nonce")?,
+        });
+    }
+    Ok(candidates)
 }
 
 /// Counts ready historical backfill items still awaiting outbound control push or cloud blob
@@ -673,6 +1107,7 @@ pub async fn count_ready_backfill_backlog(
     online_peer_ids: &[String],
 ) -> Result<(i64, i64)> {
     if cloud_enabled {
+        let cloud_cursors = load_target_push_cursors(pool, CLOUD_TARGET).await?;
         let unpushed_items: i64 = sqlx::query_scalar(
             r#"
             SELECT COUNT(*)
@@ -680,35 +1115,35 @@ pub async fn count_ready_backfill_backlog(
             LEFT JOIN sync_item_targets t
               ON t.sync_key = s.sync_key AND t.target_id = 'cloud'
             WHERE s.prep_state = 'ready'
-              AND s.nonce IS NOT NULL
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
               AND s.local_seq > 0
+              AND s.local_seq > ?
               AND s.history_backfill = 1
               AND s.manual_share = 0
               AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
             "#,
         )
+        .bind(cloud_cursors.backfill)
         .fetch_one(pool)
         .await
         .context("count ready unpushed cloud backfill items")?;
 
         let pending_blobs: i64 = sqlx::query_scalar(
             r#"
-            SELECT COUNT(*)
-            FROM sync_items s
-            WHERE s.prep_state = 'ready'
+            SELECT COUNT(DISTINCT b.sync_key)
+            FROM sync_item_blobs b
+            CROSS JOIN sync_items s ON s.sync_key = b.sync_key
+            WHERE b.optional = 0
+              AND b.cloud_available = 0
+              AND b.local_available = 1
+              AND s.prep_state = 'ready'
               AND s.deleted = 0
               AND s.history_backfill = 1
               AND s.manual_share = 0
               AND (
                   (s.origin = 'local' AND s.cloud_blob_policy IN ('auto', 'requested'))
                   OR s.cloud_blob_policy = 'requested'
-              )
-              AND EXISTS (
-                  SELECT 1 FROM sync_item_blobs b
-                  WHERE b.sync_key = s.sync_key
-                    AND b.optional = 0
-                    AND b.cloud_available = 0
-                    AND b.local_available = 1
               )
             "#,
         )
@@ -720,13 +1155,30 @@ pub async fn count_ready_backfill_backlog(
     }
 
     if !online_peer_ids.is_empty() {
+        let mut min_backfill_cursor = i64::MAX;
+        for peer_id in online_peer_ids {
+            let target_id = format!("peer:{peer_id}");
+            let cursors = load_target_push_cursors(pool, &target_id).await?;
+            min_backfill_cursor = min_backfill_cursor.min(cursors.backfill);
+        }
+        let min_backfill_cursor = if min_backfill_cursor == i64::MAX {
+            0
+        } else {
+            min_backfill_cursor
+        };
         let mut query = sqlx::QueryBuilder::new(
             r#"
             SELECT COUNT(*)
             FROM sync_items s
             WHERE s.prep_state = 'ready'
-              AND s.nonce IS NOT NULL
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
               AND s.local_seq > 0
+              AND s.local_seq > 
+            "#,
+        );
+        query.push_bind(min_backfill_cursor).push(
+            r#"
               AND s.history_backfill = 1
               AND s.manual_share = 0
               AND EXISTS (
@@ -770,7 +1222,7 @@ pub async fn list_items_window_for_peer(
     let limit = limit.clamp(1, ecopaste_sync_protocol::MAX_ITEMS_PER_BATCH);
     let latest_seq_raw: Option<i64> = sqlx::query_scalar(
         "SELECT MAX(local_seq) FROM sync_items \
-         WHERE prep_state = 'ready' AND item_key IS NOT NULL AND nonce IS NOT NULL",
+         WHERE prep_state = 'ready' AND item_key IS NOT NULL AND has_payload = 1 AND local_seq > 0",
     )
     .fetch_one(pool)
     .await
@@ -782,17 +1234,18 @@ pub async fn list_items_window_for_peer(
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(
         r#"
-        SELECT sync_key, item_key, local_seq,
-               COALESCE(origin_device_id, '') AS origin_device_id,
-               payload_updated_at_ms, deleted, protected, nonce, ciphertext
-        FROM sync_items
-        WHERE prep_state = 'ready'
-          AND item_key IS NOT NULL
-          AND nonce IS NOT NULL
-          AND ciphertext IS NOT NULL
-          AND local_seq > ?
-          AND (? IS NULL OR local_seq < ?)
-        ORDER BY local_seq DESC
+        SELECT s.sync_key, s.item_key, s.local_seq,
+               COALESCE(s.origin_device_id, '') AS origin_device_id,
+               s.payload_updated_at_ms, s.deleted, s.protected, p.nonce, p.ciphertext
+        FROM sync_items s
+        JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+        WHERE s.prep_state = 'ready'
+          AND s.item_key IS NOT NULL
+          AND s.has_payload = 1
+          AND s.local_seq > 0
+          AND s.local_seq > ?
+          AND (? IS NULL OR s.local_seq < ?)
+        ORDER BY s.local_seq DESC
         LIMIT ?
         "#,
     )
@@ -857,8 +1310,8 @@ pub async fn count_items_remaining_for_peer(
         FROM sync_items
         WHERE prep_state = 'ready'
           AND item_key IS NOT NULL
-          AND nonce IS NOT NULL
-          AND ciphertext IS NOT NULL
+          AND has_payload = 1
+          AND local_seq > 0
           AND local_seq > ?
           AND local_seq < ?
         "#,
@@ -984,6 +1437,7 @@ pub async fn record_cloud_accepted(
         .await
         .context("update cloud target after accepted write")?;
     }
+    try_advance_target_cursors_after_ack_on(&mut transaction, CLOUD_TARGET, now).await?;
     transaction
         .commit()
         .await
@@ -1049,6 +1503,7 @@ pub async fn record_lan_acks(
         .await
         .context("update LAN peer target ack")?;
     }
+    try_advance_target_cursors_after_ack_on(&mut transaction, target_id, now).await?;
     transaction.commit().await.context("commit LAN acks")?;
     Ok(())
 }
@@ -1080,16 +1535,16 @@ pub async fn pending_cloud_blob_verifications(
     let rows = sqlx::query(
         r#"
         SELECT DISTINCT s.sync_key, b.blob_id, b.size, s.payload_updated_at_ms, s.local_seq
-        FROM sync_items s
-        JOIN sync_item_blobs b
-          ON b.sync_key = s.sync_key
-         AND b.optional = 0
-         AND b.cloud_available = 0
-         AND b.size > 0
+        FROM sync_item_blobs b
+        JOIN sync_items s
+          ON s.sync_key = b.sync_key
         LEFT JOIN sync_item_targets t
           ON t.sync_key = s.sync_key AND t.target_id = 'cloud'
-        WHERE s.prep_state = 'ready'
-          AND s.nonce IS NOT NULL
+        WHERE b.optional = 0
+          AND b.cloud_available = 0
+          AND b.size > 0
+          AND s.prep_state = 'ready'
+          AND s.has_payload = 1
           AND s.deleted = 0
           AND (? OR s.is_sensitive = 0 OR s.manual_share = 1)
           AND s.cloud_blob_policy NOT IN ('blocked', 'canceled')
@@ -1232,6 +1687,13 @@ pub async fn promote_cloud_blobs_available(
 
                 promotion.promoted_items += 1;
                 if !still_current {
+                    rewind_push_cursors_on(
+                        &mut transaction,
+                        Some(CLOUD_TARGET),
+                        current_local_seq,
+                        now,
+                    )
+                    .await?;
                     promotion.needs_control_push = true;
                 }
                 continue;
@@ -1242,7 +1704,7 @@ pub async fn promote_cloud_blobs_available(
         }
 
         if origin == "local" {
-            if current_local_seq <= 0 {
+            let effective_seq = if current_local_seq <= 0 {
                 let local_seq = crate::db::sync_items::next_local_seq_on(&mut transaction).await?;
                 sqlx::query(
                     "UPDATE sync_items SET local_seq = ?, updated_at = ? WHERE sync_key = ?",
@@ -1253,7 +1715,12 @@ pub async fn promote_cloud_blobs_available(
                 .execute(&mut *transaction)
                 .await
                 .context("assign local_seq for cloud-present blobs")?;
-            }
+                local_seq
+            } else {
+                current_local_seq
+            };
+            rewind_push_cursors_on(&mut transaction, Some(CLOUD_TARGET), effective_seq, now)
+                .await?;
             promotion.promoted_items += 1;
             promotion.needs_control_push = true;
         }
@@ -1277,23 +1744,20 @@ pub async fn pending_cloud_blob_uploads(
 ) -> Result<Vec<PendingCloudBlobUpload>> {
     let rows = sqlx::query(
         r#"
-        SELECT s.sync_key, s.item_id, s.kind, s.history_backfill, s.manual_share,
-               s.payload_updated_at_ms
-        FROM sync_items s
-        WHERE s.prep_state = 'ready'
+        SELECT DISTINCT s.sync_key, s.item_id, s.kind, s.history_backfill, s.manual_share,
+               s.payload_updated_at_ms, s.local_seq
+        FROM sync_item_blobs b
+        JOIN sync_items s ON s.sync_key = b.sync_key
+        WHERE b.optional = 0
+          AND b.cloud_available = 0
+          AND b.local_available = 1
+          AND s.prep_state = 'ready'
           AND s.deleted = 0
           AND (
               (s.origin = 'local' AND s.cloud_blob_policy IN ('auto', 'requested'))
               OR s.cloud_blob_policy = 'requested'
           )
           AND (? = 0 OR s.history_backfill = 0 OR s.manual_share = 1)
-          AND EXISTS (
-              SELECT 1 FROM sync_item_blobs b
-              WHERE b.sync_key = s.sync_key
-                AND b.optional = 0
-                AND b.cloud_available = 0
-                AND b.local_available = 1
-          )
         ORDER BY s.manual_share DESC,
                  s.history_backfill ASC,
                  s.payload_updated_at_ms DESC,
@@ -1382,7 +1846,7 @@ pub async fn mark_blob_cloud_available(
         .bind(sync_key)
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((confirmed_content, pushed_local_seq)) = existing_target {
+        let needs_push = if let Some((confirmed_content, pushed_local_seq)) = existing_target {
             if pushed_local_seq > 0 || confirmed_content != "none" {
                 sqlx::query(
                     r#"
@@ -1406,7 +1870,11 @@ pub async fn mark_blob_cloud_available(
         } else {
             // No Hub metadata record exists yet; let the control plane push it first.
             (false, true)
+        };
+        if needs_push.1 && current_seq > 0 {
+            rewind_push_cursors_on(&mut transaction, Some(CLOUD_TARGET), current_seq, now).await?;
         }
+        needs_push
     } else {
         (false, false)
     };
@@ -1462,14 +1930,25 @@ pub async fn store_merged_remote_item(
         .as_ref()
         .and_then(|item| item.source_revision.as_deref());
     let payload_updated_at_ms = snapshot.updated_at_ms();
-    let local_seq = if input.re_push_required {
-        crate::db::sync_items::next_local_seq_on(&mut transaction).await?
+    let (local_seq, should_rewind_cursors) = if input.re_push_required {
+        (
+            crate::db::sync_items::next_local_seq_on(&mut transaction).await?,
+            true,
+        )
     } else {
-        sqlx::query_scalar::<_, i64>("SELECT local_seq FROM sync_items WHERE sync_key = ?")
-            .bind(input.sync_key)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .unwrap_or(0)
+        let existing: Option<(i64, String, bool)> = sqlx::query_as(
+            "SELECT local_seq, prep_state, (has_payload <> 0) FROM sync_items WHERE sync_key = ?",
+        )
+        .bind(input.sync_key)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        match existing {
+            Some((seq, prev_prep_state, prev_has_payload)) => (
+                seq,
+                seq > 0 && (prev_prep_state != "ready" || !prev_has_payload),
+            ),
+            None => (0, false),
+        }
     };
     crate::db::sync_items::observe_lamport_seq_on(&mut transaction, snapshot.max_lamport_seq())
         .await?;
@@ -1486,7 +1965,7 @@ pub async fn store_merged_remote_item(
             favorite_seq, favorite_device_id, pinned_seq, pinned_device_id,
             note_seq, note_device_id, is_present, is_favorite, is_pinned, note,
             local_seq, hub_rev, payload_updated_at_ms, prep_state, cloud_blob_policy,
-            nonce, ciphertext, local_state, needs_apply, created_at, updated_at
+            has_payload, local_state, needs_apply, created_at, updated_at
         ) VALUES (
             ?, ?, 'remote', ?, ?,
             ?, ?, ?, ?, ?,
@@ -1494,7 +1973,7 @@ pub async fn store_merged_remote_item(
             ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
             ?, COALESCE(?, 0), ?, 'ready', 'defer',
-            ?, ?, CASE WHEN ? = 1 THEN 'managed' ELSE 'metadata' END, ?, ?, ?
+            1, CASE WHEN ? = 1 THEN 'managed' ELSE 'metadata' END, ?, ?, ?
         )
         ON CONFLICT(sync_key) DO UPDATE SET
             item_key = excluded.item_key,
@@ -1535,8 +2014,7 @@ pub async fn store_merged_remote_item(
                 THEN 'defer'
                 ELSE sync_items.cloud_blob_policy
             END,
-            nonce = excluded.nonce,
-            ciphertext = excluded.ciphertext,
+            has_payload = 1,
             needs_apply = MAX(sync_items.needs_apply, excluded.needs_apply),
             needs_blob_pull = CASE WHEN excluded.deleted = 1 THEN 0 ELSE sync_items.needs_blob_pull END,
             updated_at = excluded.updated_at
@@ -1568,8 +2046,6 @@ pub async fn store_merged_remote_item(
     .bind(local_seq)
     .bind(hub_rev)
     .bind(payload_updated_at_ms)
-    .bind(input.nonce)
-    .bind(input.ciphertext)
     .bind(i64::from(deleted || snapshot.blobs.is_empty()))
     .bind(input.needs_apply)
     .bind(now)
@@ -1578,6 +2054,17 @@ pub async fn store_merged_remote_item(
     .execute(&mut *transaction)
     .await
     .context("upsert merged remote sync item")?;
+    upsert_item_payload_on(
+        &mut transaction,
+        input.sync_key,
+        input.nonce,
+        input.ciphertext,
+        now,
+    )
+    .await?;
+    if should_rewind_cursors && local_seq > 0 {
+        rewind_push_cursors_on(&mut transaction, None, local_seq, now).await?;
+    }
 
     let available_set: HashSet<&str> = input
         .available_blob_ids
@@ -1753,20 +2240,20 @@ pub async fn list_items_needing_apply(
 ) -> Result<Vec<StoredSyncItemMeta>> {
     let rows = sqlx::query(
         r#"
-        SELECT sync_key, item_key, item_id, origin, origin_device_id, source_revision,
-               content_identity, kind, is_sensitive, deleted, protected,
-               content_seq, content_device_id, presence_seq, presence_device_id,
-               favorite_seq, favorite_device_id, pinned_seq, pinned_device_id,
-               note_seq, note_device_id, is_present, is_favorite, is_pinned, note,
-               local_seq, hub_rev, payload_updated_at_ms, prep_state, history_backfill,
-               manual_share, nonce, ciphertext, local_state, remote_file_state,
-               needs_blob_pull
-        FROM sync_items
-        WHERE needs_apply = 1
-          AND item_key IS NOT NULL
-          AND nonce IS NOT NULL
-          AND ciphertext IS NOT NULL
-        ORDER BY payload_updated_at_ms DESC, local_seq DESC
+        SELECT s.sync_key, s.item_key, s.item_id, s.origin, s.origin_device_id, s.source_revision,
+               s.content_identity, s.kind, s.is_sensitive, s.deleted, s.protected,
+               s.content_seq, s.content_device_id, s.presence_seq, s.presence_device_id,
+               s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
+               s.note_seq, s.note_device_id, s.is_present, s.is_favorite, s.is_pinned, s.note,
+               s.local_seq, s.hub_rev, s.payload_updated_at_ms, s.prep_state, s.history_backfill,
+               s.manual_share, p.nonce, p.ciphertext, s.local_state, s.remote_file_state,
+               s.needs_blob_pull
+        FROM sync_items s
+        JOIN sync_item_payloads p ON p.sync_key = s.sync_key
+        WHERE s.needs_apply = 1
+          AND s.item_key IS NOT NULL
+          AND s.has_payload = 1
+        ORDER BY s.payload_updated_at_ms DESC, s.local_seq DESC
         LIMIT ?
         "#,
     )
@@ -1794,14 +2281,14 @@ pub async fn list_blob_pull_items_for_source(
                s.favorite_seq, s.favorite_device_id, s.pinned_seq, s.pinned_device_id,
                s.note_seq, s.note_device_id, s.is_present, s.is_favorite, s.is_pinned, s.note,
                s.local_seq, s.hub_rev, s.payload_updated_at_ms, s.prep_state, s.history_backfill,
-               s.manual_share, s.nonce, s.ciphertext, s.local_state,
+               s.manual_share, p.nonce, p.ciphertext, s.local_state,
                s.remote_file_state, s.needs_blob_pull
         FROM sync_items s
+        JOIN sync_item_payloads p ON p.sync_key = s.sync_key
         WHERE s.needs_blob_pull = 1
           AND s.deleted = 0
           AND s.item_key IS NOT NULL
-          AND s.nonce IS NOT NULL
-          AND s.ciphertext IS NOT NULL
+          AND s.has_payload = 1
           AND (? IS NULL OR s.payload_updated_at_ms >= ?)
           AND EXISTS (
               SELECT 1 FROM sync_item_targets t
@@ -2184,7 +2671,7 @@ pub async fn has_pending_control_delivery(
 ) -> Result<bool> {
     let Some((local_seq, has_snapshot, has_prep_error)): Option<(i64, bool, bool)> =
         sqlx::query_as(
-            "SELECT local_seq, (nonce IS NOT NULL), (prep_error IS NOT NULL) \
+            "SELECT local_seq, (has_payload <> 0), (prep_error IS NOT NULL) \
              FROM sync_items WHERE sync_key = ?",
         )
         .bind(sync_key)
@@ -2370,6 +2857,7 @@ pub async fn request_item_delivery(
             .await
             .context("reset cloud target push watermark for manual delivery")?;
         }
+        rewind_push_cursors_on(&mut transaction, None, local_seq, now).await?;
     } else {
         let local_seq = if current_local_seq > 0 {
             current_local_seq
@@ -2407,6 +2895,7 @@ pub async fn request_item_delivery(
         .execute(&mut *transaction)
         .await
         .context("requeue LAN peers for manual delivery")?;
+        rewind_push_cursors_on(&mut transaction, None, local_seq, now).await?;
     }
 
     transaction
@@ -3005,8 +3494,7 @@ pub async fn count_reachable_pending_blob_pulls(
         WHERE s.needs_blob_pull = 1
           AND s.deleted = 0
           AND s.item_key IS NOT NULL
-          AND s.nonce IS NOT NULL
-          AND s.ciphertext IS NOT NULL
+          AND s.has_payload = 1
           AND EXISTS (
               SELECT 1
               FROM sync_item_targets t
@@ -3076,8 +3564,7 @@ pub async fn reachable_pending_blob_pull_summary(
                   WHERE s.needs_blob_pull = 1
                     AND s.deleted = 0
                     AND s.item_key IS NOT NULL
-                    AND s.nonce IS NOT NULL
-                    AND s.ciphertext IS NOT NULL
+                    AND s.has_payload = 1
                     AND t.target_id = ('peer:' || p.device_id)
                     AND t.confirmed_content = 'complete'
               )
@@ -3107,8 +3594,7 @@ pub async fn reachable_pending_blob_pull_summary(
                 WHERE s.needs_blob_pull = 1
                   AND s.deleted = 0
                   AND s.item_key IS NOT NULL
-                  AND s.nonce IS NOT NULL
-                  AND s.ciphertext IS NOT NULL
+                  AND s.has_payload = 1
                   AND t.target_id = 'cloud'
                   AND t.confirmed_content = 'complete'
             "#,

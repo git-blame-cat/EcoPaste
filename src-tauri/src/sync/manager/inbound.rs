@@ -92,6 +92,32 @@ struct RemotePayloadInput<'a> {
     available_blob_ids: &'a [String],
 }
 
+/// Post-apply side effects (OS clipboard writeback, icon fetch wake, status refresh) that can
+/// safely run after a LAN `SyncItems` response frame has already been flushed on the wire.
+pub(super) struct InlineApplyEffects {
+    latest_clipboard_item: Option<(ClipboardItem, Option<ClipboardFingerprint>)>,
+    clipboard_generation: u64,
+    auto_write_clipboard: bool,
+    source_assets_pending: bool,
+    applied_any: bool,
+}
+
+impl InlineApplyEffects {
+    pub(super) fn empty() -> Self {
+        Self {
+            latest_clipboard_item: None,
+            clipboard_generation: 0,
+            auto_write_clipboard: false,
+            source_assets_pending: false,
+            applied_any: false,
+        }
+    }
+
+    pub(super) fn applied_any(&self) -> bool {
+        self.applied_any
+    }
+}
+
 impl SyncManager {
     fn decrypt_local_or_fallback_snapshot(
         &self,
@@ -324,8 +350,9 @@ impl SyncManager {
         Ok(summary)
     }
 
-    /// Merges incoming LAN `SyncItemWrite` pushes, immediately applies inline items & file cards
-    /// within the same 1-RTT frame, and returns per-item `LanItemAck` receipts.
+    /// Merges incoming LAN `SyncItemWrite` pushes, persists inline items & file cards so 1-RTT
+    /// `LanItemAck` receipts stay exact, advances contiguous `pull_cursor`, and returns deferred
+    /// external side effects (clipboard writeback / UI notify) to run after flushing the response.
     pub(super) async fn ingest_lan_writes(
         &self,
         pool: &SqlitePool,
@@ -333,9 +360,9 @@ impl SyncManager {
         sync_settings: &SyncSettings,
         peer_device_id: &str,
         writes: &[SyncItemWrite],
-    ) -> Result<(Vec<LanItemAck>, bool, bool)> {
+    ) -> Result<(Vec<LanItemAck>, bool, bool, InlineApplyEffects)> {
         if writes.is_empty() {
-            return Ok((Vec::new(), false, false));
+            return Ok((Vec::new(), false, false, InlineApplyEffects::empty()));
         }
         let _sync_activity = SyncActivityGuard::acquire();
         let removed_peers = repository::removed_peer_ids(pool).await?;
@@ -343,10 +370,11 @@ impl SyncManager {
         let local_device_id = self.identity.snapshot().device_id;
         let source_target_id = format!("peer:{peer_device_id}");
         let mut staged_acks = Vec::with_capacity(writes.len());
+        let mut received_seqs = Vec::with_capacity(writes.len());
         let mut any_repush = false;
 
         for write in writes {
-            let Some((snapshot, _needs_apply, _needs_blob_wake, re_push)) = self
+            let Some((snapshot, needs_apply, _needs_blob_wake, re_push)) = self
                 .ingest_single_remote_payload(
                     pool,
                     &key,
@@ -370,13 +398,37 @@ impl SyncManager {
                 continue;
             };
             any_repush |= re_push;
+            if needs_apply
+                && !write.inline_blobs.is_empty()
+                && !snapshot.deleted()
+                && snapshot
+                    .item
+                    .as_ref()
+                    .is_some_and(|item| item.kind == "image")
+            {
+                self.stage_lan_inline_image_blobs(&snapshot, &write.inline_blobs)
+                    .await;
+            }
+            received_seqs.push(write.local_seq);
             staged_acks.push((write.item_key.clone(), write.local_seq, snapshot));
         }
 
-        // Apply all inline text, tombstones, metadata patches, and file metadata cards BEFORE
-        // replying so the sender's WiFi badge turns solid green in 1 RTT!
-        let has_pending_blobs = self
-            .apply_pending_inline_items(pool, group, sync_settings)
+        if !received_seqs.is_empty() {
+            if let Err(error) = repository::advance_peer_pull_cursor_contiguous(
+                pool,
+                peer_device_id,
+                &received_seqs,
+            )
+            .await
+            {
+                log::debug!("advance LAN peer pull cursor for {peer_device_id} failed: {error:#}");
+            }
+        }
+
+        // Persist inline DB rows BEFORE replying so 1-RTT acks are exact, while deferring OS
+        // clipboard writeback and UI notifications until after `write_frame`.
+        let (has_pending_blobs, inline_effects) = self
+            .apply_pending_inline_items_db(pool, group, sync_settings)
             .await?;
 
         let mut acks = Vec::with_capacity(staged_acks.len());
@@ -405,7 +457,7 @@ impl SyncManager {
             });
         }
 
-        Ok((acks, needs_blob_pull, any_repush))
+        Ok((acks, needs_blob_pull, any_repush, inline_effects))
     }
 
     /// Sends `AckLanItems` with each peer's recorded `remote_seq` once blob materialization or
@@ -447,15 +499,58 @@ impl SyncManager {
         }
     }
 
-    /// Applies all pending items that require zero network blob I/O (tombstones, metadata updates,
-    /// inline text, deduplicated local files/images, and deferred remote file metadata cards).
-    /// Returns `true` when at least one remaining item needs Data-Plane blob downloads.
+    /// Applies all pending items that require zero network blob I/O and immediately runs external
+    /// side effects (clipboard writeback, source icon wake, status refresh).
     pub(super) async fn apply_pending_inline_items(
         &self,
         pool: &SqlitePool,
         group: &GroupSecrets,
         sync_settings: &SyncSettings,
     ) -> Result<bool> {
+        let (has_pending_blobs, effects) = self
+            .apply_pending_inline_items_db(pool, group, sync_settings)
+            .await?;
+        self.finish_inline_apply_effects(pool, effects).await?;
+        Ok(has_pending_blobs)
+    }
+
+    /// Runs deferred post-apply side effects (clipboard writeback, overlay notify, icon wake, UI
+    /// status emit) after network response frames have already been written.
+    pub(super) async fn finish_inline_apply_effects(
+        &self,
+        pool: &SqlitePool,
+        effects: InlineApplyEffects,
+    ) -> Result<()> {
+        if let Some((item, fingerprint)) = effects.latest_clipboard_item.as_ref() {
+            let can_write = effects.auto_write_clipboard
+                && self
+                    .app
+                    .state::<Arc<ClipboardFingerprintState>>()
+                    .generation()
+                    == effects.clipboard_generation
+                && repository::is_latest_clipboard_item(pool, &item.id).await?;
+            self.write_latest_synced_item_to_clipboard(item, fingerprint.as_ref(), can_write);
+        }
+        #[cfg(target_os = "android")]
+        if effects.applied_any {
+            crate::commands::android::notify_overlay_clipboard_changed();
+        }
+        if effects.source_assets_pending {
+            self.runtime_state.source_asset_wake.notify_one();
+        }
+        if effects.applied_any {
+            self.emit_updated();
+        }
+        Ok(())
+    }
+
+    /// Applies all pending inline items to SQLite without blocking on OS clipboard writeback.
+    async fn apply_pending_inline_items_db(
+        &self,
+        pool: &SqlitePool,
+        group: &GroupSecrets,
+        sync_settings: &SyncSettings,
+    ) -> Result<(bool, InlineApplyEffects)> {
         let key = group.content_key_bytes()?;
         let history = self
             .app
@@ -548,7 +643,7 @@ impl SyncManager {
                     match kind {
                         ClipboardKind::Text => {
                             let (item_id, item, fingerprint, deduplicated) = self
-                                .apply_materialized_snapshot(pool, &snapshot, group, false)
+                                .apply_materialized_snapshot(pool, &snapshot, group, false, false)
                                 .await?;
                             repository::mark_item_applied(
                                 pool,
@@ -585,7 +680,9 @@ impl SyncManager {
                             };
                             if already_local {
                                 let (item_id, item, _, deduplicated) = self
-                                    .apply_materialized_snapshot(pool, &snapshot, group, true)
+                                    .apply_materialized_snapshot(
+                                        pool, &snapshot, group, true, false,
+                                    )
                                     .await?;
                                 repository::mark_item_applied(
                                     pool,
@@ -598,6 +695,79 @@ impl SyncManager {
                                 if !item_id.is_empty() {
                                     self.emit_clipboard_item_updated(&item, deduplicated);
                                     applied_any = true;
+                                }
+                            } else if let Some(staged_image) =
+                                self.find_staged_inline_image(&snapshot)
+                            {
+                                match self
+                                    .apply_materialized_snapshot(
+                                        pool, &snapshot, group, false, false,
+                                    )
+                                    .await
+                                {
+                                    Ok((item_id, item, fingerprint, deduplicated)) => {
+                                        if !item_id.is_empty() {
+                                            if let Ok(sources) = self
+                                                .materialized_blob_sources(
+                                                    &item,
+                                                    &snapshot.blobs,
+                                                    std::slice::from_ref(&staged_image),
+                                                )
+                                                .await
+                                            {
+                                                for source_blob in sources {
+                                                    let _ = repository::update_blob_local_source(
+                                                        pool,
+                                                        &meta.sync_key,
+                                                        &source_blob.blob_id,
+                                                        source_blob.encrypted_path.as_str(),
+                                                        source_blob.source_path.as_deref(),
+                                                        source_blob.source_is_directory,
+                                                        source_blob.stream_nonce.as_deref(),
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                        }
+                                        repository::mark_item_applied(
+                                            pool,
+                                            &meta.sync_key,
+                                            (!item_id.is_empty()).then_some(item_id.as_str()),
+                                            "managed",
+                                            None,
+                                        )
+                                        .await?;
+                                        let _ =
+                                            tokio::fs::remove_file(&staged_image.encrypted_path)
+                                                .await;
+                                        if !item_id.is_empty() {
+                                            self.emit_clipboard_item_updated(&item, deduplicated);
+                                            if latest_clipboard_item.as_ref().is_none_or(
+                                                |(latest, _)| item.updated_at >= latest.updated_at,
+                                            ) {
+                                                latest_clipboard_item = Some((item, fingerprint));
+                                            }
+                                            applied_any = true;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        log::warn!(
+                                            "inline LAN image materialize failed for {}: {error:#}",
+                                            meta.sync_key
+                                        );
+                                        let _ =
+                                            tokio::fs::remove_file(&staged_image.encrypted_path)
+                                                .await;
+                                        repository::mark_item_needs_blob_pull(
+                                            pool,
+                                            &meta.sync_key,
+                                            None,
+                                            "metadata",
+                                            None,
+                                        )
+                                        .await?;
+                                        has_pending_blobs = true;
+                                    }
                                 }
                             } else {
                                 repository::mark_item_needs_blob_pull(
@@ -712,27 +882,16 @@ impl SyncManager {
             }
         }
 
-        if let Some((item, fingerprint)) = latest_clipboard_item.as_ref() {
-            let can_write = sync_settings.auto_write_clipboard
-                && self
-                    .app
-                    .state::<Arc<ClipboardFingerprintState>>()
-                    .generation()
-                    == clipboard_generation
-                && repository::is_latest_clipboard_item(pool, &item.id).await?;
-            self.write_latest_synced_item_to_clipboard(item, fingerprint.as_ref(), can_write);
-        }
-        #[cfg(target_os = "android")]
-        if applied_any {
-            crate::commands::android::notify_overlay_clipboard_changed();
-        }
-        if source_assets_pending {
-            self.runtime_state.source_asset_wake.notify_one();
-        }
-        if applied_any {
-            self.emit_updated();
-        }
-        Ok(has_pending_blobs)
+        Ok((
+            has_pending_blobs,
+            InlineApplyEffects {
+                latest_clipboard_item,
+                clipboard_generation,
+                auto_write_clipboard: sync_settings.auto_write_clipboard,
+                source_assets_pending,
+                applied_any,
+            },
+        ))
     }
 
     /// Pulls and materializes the single highest-priority remote attachment item available on
@@ -1092,7 +1251,7 @@ impl SyncManager {
         }
 
         let apply_res = self
-            .apply_materialized_snapshot(pool, &snapshot, group, false)
+            .apply_materialized_snapshot(pool, &snapshot, group, false, true)
             .await;
         match apply_res {
             Ok((item_id, item, fingerprint, deduplicated)) => {
@@ -1403,12 +1562,97 @@ impl SyncManager {
         Ok((result.id, item, result.deduplicated))
     }
 
+    /// Verifies and stages small LAN-inlined encrypted image blobs so inline apply completes in 1 RTT.
+    async fn stage_lan_inline_image_blobs(
+        &self,
+        snapshot: &SyncedItemSnapshot,
+        inline_blobs: &[ecopaste_sync_protocol::InlineBlobPayload],
+    ) {
+        let Ok(resources) = crate::core::paths::resources_dir(&self.app) else {
+            return;
+        };
+        let staging_root = resources.join(SYNC_STAGING_DIR);
+        for inline in inline_blobs {
+            let Some(manifest) = snapshot.blobs.iter().find(|blob| {
+                blob.role == BlobRole::Image
+                    && !blob.stream_commitment
+                    && blob.blob_id == inline.blob_id
+            }) else {
+                continue;
+            };
+            if inline.ciphertext.is_empty()
+                || inline.ciphertext.len() > ecopaste_sync_protocol::LAN_INLINE_BLOB_MAX_BYTES
+                || inline.ciphertext.len() as u64 != manifest.encrypted_size
+            {
+                continue;
+            }
+            if blake3::hash(&inline.ciphertext).to_hex().as_str() != inline.blob_id.as_str() {
+                log::warn!(
+                    "discard LAN inline image blob with mismatched digest: {}",
+                    &inline.blob_id[..inline.blob_id.len().min(12)]
+                );
+                continue;
+            }
+            let Ok(path) = crypto::blob_path(&staging_root, &inline.blob_id) else {
+                continue;
+            };
+            if path.is_file()
+                && path
+                    .metadata()
+                    .is_ok_and(|meta| meta.len() == manifest.encrypted_size)
+            {
+                continue;
+            }
+            if let Some(parent) = path.parent() {
+                if tokio::fs::create_dir_all(parent).await.is_err() {
+                    continue;
+                }
+            }
+            let temp_path = path.with_extension(format!("inline.{}.tmp", uuid::Uuid::new_v4()));
+            if tokio::fs::write(&temp_path, &inline.ciphertext)
+                .await
+                .is_err()
+            {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                continue;
+            }
+            if tokio::fs::rename(&temp_path, &path).await.is_err() {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+            }
+        }
+    }
+
+    /// Returns the staged inline encrypted image blob if it is already verified on disk.
+    fn find_staged_inline_image(&self, snapshot: &SyncedItemSnapshot) -> Option<StoredBlob> {
+        let manifest = snapshot
+            .blobs
+            .iter()
+            .find(|blob| blob.role == BlobRole::Image && !blob.stream_commitment)?;
+        let staging_root = crate::core::paths::resources_dir(&self.app)
+            .ok()?
+            .join(SYNC_STAGING_DIR);
+        let path = crypto::blob_path(&staging_root, &manifest.blob_id).ok()?;
+        let len = path.metadata().ok()?.len();
+        if len != manifest.encrypted_size {
+            return None;
+        }
+        Some(StoredBlob {
+            blob_id: manifest.blob_id.clone(),
+            encrypted_path: path.to_string_lossy().into_owned(),
+            size: manifest.encrypted_size,
+            source_path: None,
+            source_is_directory: false,
+            stream_nonce: None,
+        })
+    }
+
     async fn apply_materialized_snapshot(
         &self,
         pool: &SqlitePool,
         snapshot: &SyncedItemSnapshot,
         group: &GroupSecrets,
         skip_existing_image_decrypt: bool,
+        lock_apply: bool,
     ) -> Result<(String, ClipboardItem, Option<ClipboardFingerprint>, bool)> {
         let _sync_activity = SyncActivityGuard::acquire();
         let synced = snapshot
@@ -1416,11 +1660,12 @@ impl SyncManager {
             .as_ref()
             .context("missing item in materialized snapshot")?;
         let kind = parse_kind(&synced.kind)?;
-        let image_apply_guard = if kind == ClipboardKind::Image && !skip_existing_image_decrypt {
-            Some(self.apply_lock.lock().await)
-        } else {
-            None
-        };
+        let image_apply_guard =
+            if lock_apply && kind == ClipboardKind::Image && !skip_existing_image_decrypt {
+                Some(self.apply_lock.lock().await)
+            } else {
+                None
+            };
         let mut resource_guard = if kind == ClipboardKind::Image {
             Some(crate::clipboard::shared_files::lock().await)
         } else {

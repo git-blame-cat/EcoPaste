@@ -1025,7 +1025,14 @@ pub(super) async fn watch_cloud_group(
             Ok::<_, anyhow::Error>((recv, response))
         }) => result.context("读取云端订阅首帧超时")??,
     };
-    apply_cloud_watch_response(manager, initial_response, &mut seq, &mut removed_at_ms)?;
+    apply_cloud_watch_response(
+        manager,
+        group,
+        initial_response,
+        &mut seq,
+        &mut removed_at_ms,
+    )
+    .await?;
     mark_cloud_watch_ready(manager, watch_ready);
     log::info!("cloud watch ready: connectionId={}", connection.stable_id());
 
@@ -1037,7 +1044,7 @@ pub(super) async fn watch_cloud_group(
                 read_frame(&mut recv),
             ) => result.context("等待云端持续订阅心跳超时")??,
         };
-        apply_cloud_watch_response(manager, response, &mut seq, &mut removed_at_ms)?;
+        apply_cloud_watch_response(manager, group, response, &mut seq, &mut removed_at_ms).await?;
     }
 }
 
@@ -1101,8 +1108,9 @@ pub(super) fn apply_cloud_watch_watermarks(
     manager.wake_cloud_transfer();
 }
 
-pub(super) fn apply_cloud_watch_response(
+pub(super) async fn apply_cloud_watch_response(
     manager: &SyncManager,
+    group: &GroupSecrets,
     response: Response,
     seq: &mut u64,
     removed_at_ms: &mut i64,
@@ -1112,8 +1120,27 @@ pub(super) fn apply_cloud_watch_response(
             latest_seq,
             latest_removed_at_ms,
             server_version,
+            cursor_from_seq,
+            items,
         } => {
             manager.update_cloud_server_version(Some(server_version));
+            if !items.is_empty()
+                && latest_seq > *seq
+                && latest_removed_at_ms <= *removed_at_ms
+                && try_apply_cloud_watch_inline(
+                    manager,
+                    group,
+                    cursor_from_seq,
+                    latest_seq,
+                    latest_removed_at_ms,
+                    &items,
+                    seq,
+                    removed_at_ms,
+                )
+                .await?
+            {
+                return Ok(());
+            }
             apply_cloud_watch_watermarks(
                 manager,
                 latest_seq,
@@ -1126,6 +1153,89 @@ pub(super) fn apply_cloud_watch_response(
         Response::Error { message, .. } => bail!(message),
         _ => bail!("云端返回了无效的订阅响应"),
     }
+}
+
+/// Applies small incremental items pushed directly on `WatchCloud` when contiguous with the local
+/// Cloud cursor, avoiding an extra `CloudSyncItems` round-trip. Falls back cleanly on any gap or
+/// concurrent transfer lock contention.
+#[allow(clippy::too_many_arguments)]
+async fn try_apply_cloud_watch_inline(
+    manager: &SyncManager,
+    group: &GroupSecrets,
+    cursor_from_seq: u64,
+    latest_seq: u64,
+    latest_removed_at_ms: i64,
+    items: &[ecopaste_sync_protocol::SyncItemRecord],
+    seq: &mut u64,
+    removed_at_ms: &mut i64,
+) -> Result<bool> {
+    let _activity = manager.sync_activity_guard().await;
+    if manager.is_storage_suspended() {
+        return Ok(false);
+    }
+    let exchange_lock = manager
+        .runtime_state
+        .exchange_locks
+        .lock()
+        .await
+        .entry(CLOUD_TARGET.to_owned())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone();
+    let Ok(exchange_guard) = exchange_lock.try_lock() else {
+        return Ok(false);
+    };
+
+    let pool = manager.pool().await;
+    let mut window = repository::cloud_window_cursor(&pool).await?;
+    if !window.has_catchup_pending() && latest_seq <= window.synced_seq {
+        manager
+            .runtime_state
+            .cloud_observed_latest_seq
+            .fetch_max(window.synced_seq, Ordering::AcqRel);
+        *seq = (*seq).max(window.synced_seq);
+        *removed_at_ms = (*removed_at_ms).max(latest_removed_at_ms);
+        return Ok(true);
+    }
+    if window.has_catchup_pending() || window.synced_seq != cursor_from_seq {
+        return Ok(false);
+    }
+
+    let pull_summary = manager
+        .ingest_remote_records(&pool, group, CLOUD_TARGET, items, true)
+        .await?;
+    window.synced_seq = latest_seq;
+    window.window_high = window.window_high.max(latest_seq);
+    repository::update_cloud_window_cursor(&pool, window).await?;
+    drop(exchange_guard);
+
+    manager
+        .runtime_state
+        .cloud_observed_latest_seq
+        .fetch_max(latest_seq, Ordering::AcqRel);
+    *seq = (*seq).max(latest_seq);
+    *removed_at_ms = (*removed_at_ms).max(latest_removed_at_ms);
+
+    let settings = manager.app.state::<SettingsStore>().snapshot().sync;
+    let pending_inbound_blobs = manager
+        .apply_pending_inline_items(&pool, group, &settings)
+        .await?;
+    let _ = repository::mark_success(&pool).await;
+    manager.set_channel_status(SyncTarget::Cloud, SyncChannelState::Online, None, true);
+    manager.runtime_state.source_asset_wake.notify_one();
+    if pull_summary.needs_blob_pull || pending_inbound_blobs {
+        manager.wake_attachments();
+    }
+    if pull_summary.needs_repush {
+        manager.wake_cloud_transfer();
+        if settings.lan_enabled {
+            manager.wake_lan_transfer();
+        }
+    }
+    log::info!(
+        "cloud watch inline applied: items={} fromSeq={cursor_from_seq} latestSeq={latest_seq}",
+        items.len(),
+    );
+    Ok(true)
 }
 
 pub(super) fn retry_delay(failure_count: usize) -> Duration {

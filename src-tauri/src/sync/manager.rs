@@ -186,30 +186,34 @@ async fn available_materialized_file_item(
 const MAX_SOURCE_ICON_UPLOADS_PER_BATCH: u16 = 64;
 const LOCAL_SYNC_GC_BATCH_SIZE: u32 = 500;
 const CLOUD_PATH_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(5);
+const LAN_PATH_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const CLOUD_STREAM_RECEIVE_WINDOW_BYTES: u32 = 2 * 1024 * 1024;
 const CLOUD_SEND_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
-const LAN_STREAM_RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
-const LAN_SEND_WINDOW_BYTES: u64 = 8 * 1024 * 1024;
+const LAN_STREAM_RECEIVE_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+const LAN_SEND_WINDOW_BYTES: u64 = 16 * 1024 * 1024;
 const RETRY_SECONDS: [u64; 6] = [2, 5, 15, 30, 60, 300];
 
-/// Applies transfer flow-control windows and cloud keep-alive intervals.
+/// Applies transfer flow-control windows and keep-alive intervals.
 fn sync_transport_config(cloud: bool) -> QuicTransportConfig {
-    let (stream_receive_window, send_window) = if cloud {
-        (CLOUD_STREAM_RECEIVE_WINDOW_BYTES, CLOUD_SEND_WINDOW_BYTES)
+    let (stream_receive_window, send_window, keep_alive) = if cloud {
+        (
+            CLOUD_STREAM_RECEIVE_WINDOW_BYTES,
+            CLOUD_SEND_WINDOW_BYTES,
+            CLOUD_PATH_KEEP_ALIVE_INTERVAL,
+        )
     } else {
-        (LAN_STREAM_RECEIVE_WINDOW_BYTES, LAN_SEND_WINDOW_BYTES)
+        (
+            LAN_STREAM_RECEIVE_WINDOW_BYTES,
+            LAN_SEND_WINDOW_BYTES,
+            LAN_PATH_KEEP_ALIVE_INTERVAL,
+        )
     };
-    let builder = QuicTransportConfig::builder()
+    QuicTransportConfig::builder()
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(stream_receive_window))
-        .send_window(send_window);
-    let builder = if cloud {
-        builder
-            .keep_alive_interval(CLOUD_PATH_KEEP_ALIVE_INTERVAL)
-            .default_path_keep_alive_interval(CLOUD_PATH_KEEP_ALIVE_INTERVAL)
-    } else {
-        builder
-    };
-    builder.build()
+        .send_window(send_window)
+        .keep_alive_interval(keep_alive)
+        .default_path_keep_alive_interval(keep_alive)
+        .build()
 }
 
 fn remove_unreferenced_sync_staging(
@@ -2004,21 +2008,30 @@ impl SyncManager {
                 .insert((item.id.clone(), item.source_revision.clone()), observation);
         }
         if ready {
-            self.wake_content_outbox();
+            if item.kind == ClipboardKind::Files {
+                self.wake_file_content_outbox();
+            } else {
+                self.wake_content_outbox();
+            }
         }
     }
 
-    /// Content is materialized inside an active route cycle, so both the ordering worker and
-    /// transport workers must wake after a durable content operation becomes ready.
+    /// Wakes the single local outbox producer for inline/image items; transport workers are woken
+    /// immediately once materialization commits `ready`, avoiding 3-way `enqueue_lock` contention.
     pub fn wake_content_outbox(&self) {
+        self.notify_local_outbox();
+    }
+
+    /// Wakes file preparation and transfer workers so idle LAN peer actors can establish an active
+    /// route before `RealtimeFiles` materializes the file payload.
+    pub fn wake_file_content_outbox(&self) {
         self.notify_local_outbox();
         self.wake_transfer();
     }
 
-    /// Item-state mutations wake local snapshot re-encryption and route workers immediately.
+    /// Item-state mutations wake local snapshot re-encryption; transport workers wake on commit.
     pub fn wake_local_outbox(&self) {
         self.notify_local_outbox();
-        self.wake_transfer();
     }
 
     /// Runs local history retention + sync staging cleanup under quiescence locks.

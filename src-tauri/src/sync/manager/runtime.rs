@@ -909,6 +909,7 @@ impl SyncManager {
                     && (device.device_id == own_device_id || device.endpoint_id == own_endpoint_id)
             });
         if changed {
+            self.runtime_state.bump_removed_devices_epoch();
             self.emit_updated();
         }
         if removed_self {

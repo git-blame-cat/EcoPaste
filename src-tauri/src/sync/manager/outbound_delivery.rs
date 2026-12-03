@@ -114,6 +114,11 @@ impl SyncManager {
         target: &PreparationTarget,
         cycle: &SyncCycleContext,
     ) -> Result<bool> {
+        if !db::sync_items::has_pending_realtime_outbox(&cycle.pool, cycle.settings.sync_sensitive)
+            .await?
+        {
+            return Ok(false);
+        }
         let _ = self.materialize_dirty_states(Some(cycle)).await?;
         let text_run = self
             .materialize_content_lane(
@@ -139,6 +144,79 @@ impl SyncManager {
         local_has_more |= image_run.hit_limit;
         image_run.staging.retain_for_delivery();
         Ok(local_has_more)
+    }
+
+    /// Piggybacks small local encrypted image payloads onto LAN `SyncItems` writes within a strict
+    /// per-frame byte budget so screenshots land in 1 RTT without blocking large transfers.
+    async fn attach_lan_inline_image_blobs(
+        &self,
+        pool: &SqlitePool,
+        group: &GroupSecrets,
+        writes: &mut [ecopaste_sync_protocol::SyncItemWrite],
+    ) {
+        let candidate_keys = writes
+            .iter()
+            .filter(|write| {
+                !write.deleted
+                    && write.blob_ids.len() == 1
+                    && write.ciphertext.len() + ecopaste_sync_protocol::LAN_INLINE_BLOB_MAX_BYTES
+                        <= ecopaste_sync_protocol::MAX_FRAME_BYTES / 2
+            })
+            .map(|write| write.item_key.clone())
+            .collect::<Vec<_>>();
+        if candidate_keys.is_empty() {
+            return;
+        }
+        let Ok(candidates) = repository::load_inline_image_candidates(
+            pool,
+            &candidate_keys,
+            ecopaste_sync_protocol::LAN_INLINE_BLOB_MAX_BYTES,
+        )
+        .await
+        else {
+            return;
+        };
+        if candidates.is_empty() {
+            return;
+        }
+
+        let mut remaining_budget = ecopaste_sync_protocol::LAN_INLINE_BLOBS_BATCH_BUDGET_BYTES;
+        for write in writes.iter_mut() {
+            if remaining_budget == 0 || write.deleted || write.blob_ids.len() != 1 {
+                continue;
+            }
+            let Some(candidate) = candidates.get(&write.item_key) else {
+                continue;
+            };
+            if candidate.blob_id != write.blob_ids[0] {
+                continue;
+            }
+            let Ok(size) = usize::try_from(candidate.size) else {
+                continue;
+            };
+            if size == 0
+                || size > ecopaste_sync_protocol::LAN_INLINE_BLOB_MAX_BYTES
+                || size > remaining_budget
+            {
+                continue;
+            }
+            let Ok((staged, _lease)) = self.lease_outgoing_staging(group, candidate).await else {
+                continue;
+            };
+            let Ok(ciphertext) = tokio::fs::read(&staged.encrypted_path).await else {
+                continue;
+            };
+            if ciphertext.len() != size || ciphertext.len() > remaining_budget {
+                continue;
+            }
+            remaining_budget = remaining_budget.saturating_sub(ciphertext.len());
+            write
+                .inline_blobs
+                .push(ecopaste_sync_protocol::InlineBlobPayload {
+                    blob_id: candidate.blob_id.clone(),
+                    ciphertext,
+                });
+        }
     }
 
     async fn fail_oversized_item_key(
@@ -414,7 +492,8 @@ impl SyncManager {
             {
                 self.wake_attachments();
             }
-            if cycle.settings.lan_enabled && (!items.is_empty() || !conflicts.is_empty()) {
+            let needs_repush = conflict_summary.needs_repush || pull_summary.needs_repush;
+            if cycle.settings.lan_enabled && needs_repush {
                 self.wake_lan_transfer();
             }
             if !submitted_keys.is_empty() || !items.is_empty() || !conflicts.is_empty() {
@@ -430,7 +509,6 @@ impl SyncManager {
                 started_at.elapsed().as_millis(),
             );
 
-            let needs_repush = conflict_summary.needs_repush || pull_summary.needs_repush;
             has_more = outgoing_truncated
                 || has_more_writes
                 || pull_more
@@ -587,29 +665,56 @@ impl SyncManager {
             .context("missing LAN peer device identity")?;
         let target_id = target.delivery_target();
 
-        match call_lan(connection, Request::Health).await? {
-            Response::Health {
-                protocol_version, ..
-            } if protocol_version == PROTOCOL_VERSION => {}
-            Response::Health {
-                protocol_version, ..
-            } => bail!(
-                "局域网同步协议版本不一致：本机 {PROTOCOL_VERSION}，对端 {protocol_version}，请同时升级两台设备"
-            ),
-            Response::Error { code, message } => {
-                return Err(RemoteSyncError { code, message }.into());
+        let connection_id = connection.stable_id();
+        let current_removed_epoch = self
+            .runtime_state
+            .removed_devices_epoch
+            .load(Ordering::Acquire);
+        let synced_removed_epoch = self
+            .runtime_state
+            .lan_handshaked_connections
+            .read()
+            .expect("LAN handshake state poisoned")
+            .get(peer_device_id)
+            .copied()
+            .filter(|(cached_id, _)| *cached_id == connection_id)
+            .map(|(_, epoch)| epoch);
+
+        if synced_removed_epoch.is_none() {
+            match call_lan(connection, Request::Health).await? {
+                Response::Health {
+                    protocol_version, ..
+                } if protocol_version == PROTOCOL_VERSION => {}
+                Response::Health {
+                    protocol_version, ..
+                } => bail!(
+                    "局域网同步协议版本不一致：本机 {PROTOCOL_VERSION}，对端 {protocol_version}，请同时升级两台设备"
+                ),
+                Response::Error { code, message } => {
+                    return Err(RemoteSyncError { code, message }.into());
+                }
+                _ => bail!("局域网设备返回了无效的协议版本响应"),
             }
-            _ => bail!("局域网设备返回了无效的协议版本响应"),
         }
 
-        self.sync_lan_removed_devices(
-            connection,
-            &pool,
-            group,
-            &cycle.device_id,
-            &cycle.device.endpoint_id,
-        )
-        .await?;
+        if synced_removed_epoch != Some(current_removed_epoch) {
+            self.sync_lan_removed_devices(
+                connection,
+                &pool,
+                group,
+                &cycle.device_id,
+                &cycle.device.endpoint_id,
+            )
+            .await?;
+            self.runtime_state
+                .lan_handshaked_connections
+                .write()
+                .expect("LAN handshake state poisoned")
+                .insert(
+                    peer_device_id.to_owned(),
+                    (connection_id, current_removed_epoch),
+                );
+        }
 
         let prep_target = PreparationTarget {
             route: super::super::progress::TransferRoute::Lan,
@@ -643,8 +748,10 @@ impl SyncManager {
             let (after_seq, before_seq) = window.next_pull_params(remote_latest_hint);
             let outbound_batch =
                 repository::pending_outbound_writes(&pool, target_id, MAX_ITEMS_PER_BATCH).await?;
-            let writes = outbound_batch.writes;
+            let mut writes = outbound_batch.writes;
             let has_more_writes = outbound_batch.has_more;
+            self.attach_lan_inline_image_blobs(&pool, group, &mut writes)
+                .await;
             let available_write_count = writes.len();
             let remote_ahead = remote_latest_hint.is_some_and(|latest| latest > window.synced_seq);
             if batch_index > 0

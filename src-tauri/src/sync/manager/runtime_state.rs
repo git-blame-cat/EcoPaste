@@ -66,6 +66,10 @@ pub(super) struct RuntimeCoordinator {
     pub(super) cloud_session: RwLock<Option<CloudSessionState>>,
     /// Dedicated low-latency control QUIC connections to LAN peers (`SyncItems`, `AckLanItems`).
     pub(super) lan_connections: RwLock<HashMap<String, Connection>>,
+    /// Per-peer LAN handshake state (`device_id` -> `(connection.stable_id(), synced_removed_epoch)`).
+    pub(super) lan_handshaked_connections: RwLock<HashMap<String, (usize, u64)>>,
+    /// Monotonic local membership generation bumped whenever `sync_removed_peers` changes.
+    pub(super) removed_devices_epoch: AtomicU64,
     /// Lazy secondary QUIC connections dedicated exclusively to LAN blob pulls (`GetBlob`).
     pub(super) lan_data_connections: RwLock<HashMap<String, Connection>>,
     pub(super) lan_served_connections: RwLock<HashSet<usize>>,
@@ -121,6 +125,8 @@ impl RuntimeCoordinator {
             cloud_data_last_active_at: RwLock::new(None),
             cloud_session: RwLock::new(None),
             lan_connections: RwLock::new(HashMap::new()),
+            lan_handshaked_connections: RwLock::new(HashMap::new()),
+            removed_devices_epoch: AtomicU64::new(1),
             lan_data_connections: RwLock::new(HashMap::new()),
             lan_served_connections: RwLock::new(HashSet::new()),
             lan_peer_actors: RwLock::new(HashMap::new()),
@@ -152,6 +158,16 @@ impl RuntimeCoordinator {
             .write()
             .expect("checked cloud blobs poisoned")
             .clear();
+        self.lan_handshaked_connections
+            .write()
+            .expect("LAN handshake state poisoned")
+            .clear();
+    }
+
+    pub(super) fn bump_removed_devices_epoch(&self) -> u64 {
+        self.removed_devices_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
     }
 
     /// Acquires an exclusive per-`sync_key` async lock to serialize CRDT merges, local snapshot

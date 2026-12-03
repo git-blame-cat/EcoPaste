@@ -110,9 +110,12 @@ pub async fn init_at(path: &Path) -> Result<SqlitePool> {
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5))
+        .pragma("cache_size", "-16384")
+        .pragma("temp_store", "MEMORY")
         .disable_statement_logging();
 
     let pool = SqlitePoolOptions::new()
+        .max_connections(16)
         .connect_with(options)
         .await
         .with_context(|| format!("failed to open sqlite database at {path:?}"))?;
@@ -128,6 +131,9 @@ pub async fn init_at(path: &Path) -> Result<SqlitePool> {
         .run(&pool)
         .await
         .context("failed to run sqlite migrations")?;
+    if let Err(error) = sqlx::query("PRAGMA optimize=0x10002").execute(&pool).await {
+        log::warn!("sqlite optimize after migrations failed: {error}");
+    }
     if let Err(error) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
         .execute(&pool)
         .await

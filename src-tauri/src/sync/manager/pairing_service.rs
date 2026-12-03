@@ -110,6 +110,7 @@ impl SyncManager {
         }
         let pool = self.pool().await;
         repository::restore_and_upsert_peer(&pool, &bootstrap.inviter).await?;
+        self.runtime_state.bump_removed_devices_epoch();
         let cloud_enabled = !bootstrap.server_endpoint_id.trim().is_empty();
         let settings = self
             .app
@@ -154,6 +155,7 @@ impl SyncManager {
         let _cloud_guard = self.runtime_state.cloud_cycle_lock.lock().await;
         let pool = self.pool().await;
         repository::restore_and_upsert_peer(&pool, peer).await?;
+        self.runtime_state.bump_removed_devices_epoch();
 
         let settings = self.app.state::<SettingsStore>().snapshot().sync;
         if !server_is_configured(&settings) {
@@ -190,6 +192,7 @@ impl SyncManager {
         if repository::remove_peer(&pool, device_id).await?.is_none() {
             bail!("未找到指定的已配对设备");
         }
+        self.runtime_state.bump_removed_devices_epoch();
         let settings = self.app.state::<SettingsStore>().snapshot().sync;
         let identity = self.identity.snapshot();
         let group = identity.group.clone();

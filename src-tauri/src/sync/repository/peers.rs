@@ -303,6 +303,11 @@ pub async fn merge_removed_devices(pool: &SqlitePool, devices: &[RemovedDevice])
                 .execute(&mut *transaction)
                 .await
                 .context("clear removed peer deliveries")?;
+            sqlx::query("DELETE FROM sync_target_cursors WHERE target_id = ?")
+                .bind(&target_id)
+                .execute(&mut *transaction)
+                .await
+                .context("clear removed peer push cursor")?;
             let peers =
                 sqlx::query("DELETE FROM sync_peers WHERE device_id = ? OR endpoint_id = ?")
                     .bind(&device.device_id)
@@ -370,6 +375,11 @@ pub async fn remove_peer(pool: &SqlitePool, device_id: &str) -> Result<Option<Re
         .execute(&mut *transaction)
         .await
         .context("clear forgotten peer deliveries")?;
+    sqlx::query("DELETE FROM sync_target_cursors WHERE target_id = ?")
+        .bind(&target_id)
+        .execute(&mut *transaction)
+        .await
+        .context("clear forgotten peer push cursor")?;
     sqlx::query("DELETE FROM sync_peers WHERE device_id = ?")
         .bind(device_id)
         .execute(&mut *transaction)
@@ -525,6 +535,77 @@ pub async fn update_peer_window_cursor(
     .execute(pool)
     .await
     .context("update peer sliding window cursor")?;
+    Ok(())
+}
+
+/// Advances a peer's `pull_cursor` across contiguous pushed sequences when no catch-up window is
+/// open, avoiding redundant re-pulls of items already pushed directly over LAN.
+pub async fn advance_peer_pull_cursor_contiguous(
+    pool: &SqlitePool,
+    device_id: &str,
+    received_seqs: &[u64],
+) -> Result<()> {
+    if received_seqs.is_empty() {
+        return Ok(());
+    }
+    let mut seqs = received_seqs
+        .iter()
+        .copied()
+        .filter(|seq| *seq > 0)
+        .collect::<Vec<_>>();
+    if seqs.is_empty() {
+        return Ok(());
+    }
+    seqs.sort_unstable();
+    seqs.dedup();
+
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .context("begin advancing peer pull cursor")?;
+    let row = sqlx::query(
+        "SELECT pull_cursor, catchup_before_seq, window_high_seq FROM sync_peers WHERE device_id = ?",
+    )
+    .bind(device_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .context("read peer pull cursor for contiguous advance")?;
+    let Some(row) = row else {
+        transaction.rollback().await.ok();
+        return Ok(());
+    };
+    let catchup_before: Option<i64> = row.try_get("catchup_before_seq")?;
+    if catchup_before.is_some() {
+        transaction.rollback().await.ok();
+        return Ok(());
+    }
+    let current_cursor = u64::try_from(row.try_get::<i64, _>("pull_cursor")?).unwrap_or(0);
+    let current_high = u64::try_from(row.try_get::<i64, _>("window_high_seq")?).unwrap_or(0);
+    let mut next_cursor = current_cursor;
+    for seq in seqs {
+        if seq == next_cursor.saturating_add(1) {
+            next_cursor = seq;
+        }
+    }
+    if next_cursor == current_cursor {
+        transaction.rollback().await.ok();
+        return Ok(());
+    }
+    let next_high = current_high.max(next_cursor);
+    sqlx::query(
+        "UPDATE sync_peers SET pull_cursor = ?, window_high_seq = ?, updated_at = ? WHERE device_id = ?",
+    )
+    .bind(i64::try_from(next_cursor).unwrap_or(i64::MAX))
+    .bind(i64::try_from(next_high).unwrap_or(i64::MAX))
+    .bind(Utc::now())
+    .bind(device_id)
+    .execute(&mut *transaction)
+    .await
+    .context("advance peer contiguous pull cursor")?;
+    transaction
+        .commit()
+        .await
+        .context("commit peer contiguous pull cursor")?;
     Ok(())
 }
 

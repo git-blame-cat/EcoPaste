@@ -459,38 +459,48 @@ async fn dispatch_peer(
             if repository::is_peer_removed(&pool, &device.device_id, &remote_endpoint_id).await? {
                 bail!("device was removed; pair it again before syncing");
             }
-            repository::upsert_peer_identity(
-                &pool,
-                &PeerAnnouncement {
-                    device_id: device.device_id.clone(),
-                    device_name: device.device_name.clone(),
-                    platform: device.platform.clone(),
-                    endpoint_id: device.endpoint_id.clone(),
-                    direct_addresses: device.direct_addresses.clone(),
-                    relay_urls: device.relay_urls.clone(),
-                    last_seen_ms: Utc::now().timestamp_millis(),
-                },
-            )
-            .await?;
-            let verified_routes = verified_lan_peer_addresses(connection, &device.direct_addresses);
-            let _ =
-                repository::update_peer_routes(&pool, &remote_endpoint_id, &verified_routes, true)
-                    .await?;
+            let already_active_conn = manager
+                .cached_lan_connection(&device.device_id)
+                .is_some_and(|cached| cached.stable_id() == connection.stable_id());
             let (connected_address, transport) = connection_path(connection);
-            manager.store_lan_connection(&device.device_id, connection.clone());
-            repository::mark_peer_online(
-                &pool,
-                &device.device_id,
-                connected_address.as_deref(),
-                transport,
-            )
-            .await?;
-            manager.peer_connection_ready(&device.device_id);
-            manager.set_channel_status(SyncTarget::Lan, SyncChannelState::Online, None, true);
+            if !already_active_conn {
+                repository::upsert_peer_identity(
+                    &pool,
+                    &PeerAnnouncement {
+                        device_id: device.device_id.clone(),
+                        device_name: device.device_name.clone(),
+                        platform: device.platform.clone(),
+                        endpoint_id: device.endpoint_id.clone(),
+                        direct_addresses: device.direct_addresses.clone(),
+                        relay_urls: device.relay_urls.clone(),
+                        last_seen_ms: Utc::now().timestamp_millis(),
+                    },
+                )
+                .await?;
+                let verified_routes =
+                    verified_lan_peer_addresses(connection, &device.direct_addresses);
+                let _ = repository::update_peer_routes(
+                    &pool,
+                    &remote_endpoint_id,
+                    &verified_routes,
+                    true,
+                )
+                .await?;
+                manager.store_lan_connection(&device.device_id, connection.clone());
+                repository::mark_peer_online(
+                    &pool,
+                    &device.device_id,
+                    connected_address.as_deref(),
+                    transport,
+                )
+                .await?;
+                manager.peer_connection_ready(&device.device_id);
+                manager.set_channel_status(SyncTarget::Lan, SyncChannelState::Online, None, true);
+            }
 
-            // Ingest incoming writes, immediately apply inline items (1 RTT -> green WiFi!),
-            // and collect inline LanItemAcks.
-            let (acks, needs_blob_pull, needs_repush) = manager
+            // Ingest incoming writes and persist inline rows (1 RTT -> green WiFi!), while
+            // deferring OS clipboard writeback and UI refreshes until after `write_frame`.
+            let (acks, needs_blob_pull, needs_repush, inline_effects) = manager
                 .ingest_lan_writes(&pool, &group, &settings.sync, &device.device_id, &items)
                 .await?;
 
@@ -511,6 +521,26 @@ async fn dispatch_peer(
             ecopaste_sync_protocol::limit_sync_response(&mut response, had_more)?;
             write_frame(send, &response).await?;
 
+            if already_active_conn {
+                if let Err(error) = repository::mark_peer_online(
+                    &pool,
+                    &device.device_id,
+                    connected_address.as_deref(),
+                    transport,
+                )
+                .await
+                {
+                    log::debug!("refresh LAN peer online state failed: {error:#}");
+                }
+            }
+            let applied_any = inline_effects.applied_any();
+            if let Err(error) = manager
+                .finish_inline_apply_effects(&pool, inline_effects)
+                .await
+            {
+                log::warn!("finish LAN inline apply side effects failed: {error:#}");
+            }
+
             let (served_count, next_before_seq) = lan_sync_serve_progress(&response);
             let remaining_count = match next_before_seq {
                 Some(next_before) => {
@@ -526,7 +556,9 @@ async fn dispatch_peer(
                 remaining_count,
                 next_before_seq.is_some(),
             );
-            manager.emit_updated();
+            if !applied_any && (!already_active_conn || served_count > 0 || !items.is_empty()) {
+                manager.emit_updated();
+            }
             if needs_blob_pull {
                 manager.wake_attachments();
             }
@@ -570,9 +602,11 @@ async fn dispatch_peer(
             let remote_endpoint_id = connection.remote_id().to_string();
             let remote_was_removed =
                 repository::is_peer_removed(&pool, "", &remote_endpoint_id).await?;
-            if !remote_was_removed {
-                repository::merge_removed_devices(&pool, &devices).await?;
-            }
+            let changed = if !remote_was_removed {
+                repository::merge_removed_devices(&pool, &devices).await?
+            } else {
+                false
+            };
             let removed = repository::removed_devices(&pool).await?;
             let identity = manager.identity.snapshot();
             let own_endpoint_id = manager.identity.secret_key()?.public().to_string();
@@ -582,7 +616,10 @@ async fn dispatch_peer(
                         || device.endpoint_id == own_endpoint_id)
             });
             write_frame(send, &Response::RemovedDevices { devices: removed }).await?;
-            manager.emit_updated();
+            if changed {
+                manager.runtime_state.bump_removed_devices_epoch();
+                manager.emit_updated();
+            }
             if removed_self {
                 manager.leave_after_removal(&pool).await?;
             }

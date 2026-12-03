@@ -196,77 +196,131 @@ pub async fn status_counts(
 ) -> Result<(u64, u64, u64)> {
     let mut pending_query = sqlx::QueryBuilder::new(
         r#"
-        SELECT COUNT(*) FROM sync_items s
-        WHERE (s.prep_state <> 'ready' AND (
+        SELECT COUNT(DISTINCT sync_key) FROM (
+            SELECT s.sync_key
+            FROM sync_items s
+            WHERE s.prep_state <> 'ready'
+              AND (
         "#,
     );
     pending_query
         .push_bind(include_sensitive)
-        .push(" OR s.is_sensitive = 0 OR s.manual_share = 1))");
+        .push(" OR s.is_sensitive = 0 OR s.manual_share = 1)");
 
     if cloud_enabled {
-        pending_query.push(
-            r#"
-            OR (
-                s.prep_state = 'ready'
-                AND s.nonce IS NOT NULL
-                AND (
-                    (
-                        s.local_seq > 0
-                        AND NOT EXISTS (
-                            SELECT 1 FROM sync_item_targets t
-                            WHERE t.sync_key = s.sync_key
-                              AND t.target_id = 'cloud'
-                              AND t.pushed_local_seq >= s.local_seq
-                        )
-                    )
-                    OR (
-                        s.deleted = 0
-                        AND (
-                            (s.origin = 'local' AND s.cloud_blob_policy IN ('auto', 'requested'))
-                            OR s.cloud_blob_policy = 'requested'
-                        )
-                        AND EXISTS (
-                            SELECT 1 FROM sync_item_blobs b
-                            WHERE b.sync_key = s.sync_key
-                              AND b.optional = 0
-                              AND b.cloud_available = 0
-                              AND b.local_available = 1
-                        )
-                    )
-                )
-            )
+        let cloud_cursors = super::delivery::load_target_push_cursors(pool, "cloud").await?;
+        pending_query
+            .push(
+                r#"
+            UNION ALL
+            SELECT s.sync_key
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = 'cloud'
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > 
             "#,
-        );
+            )
+            .push_bind(cloud_cursors.realtime)
+            .push(
+                r#"
+              AND (s.history_backfill = 0 OR s.manual_share = 1)
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            UNION ALL
+            SELECT s.sync_key
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = 'cloud'
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > 
+            "#,
+            )
+            .push_bind(cloud_cursors.backfill)
+            .push(
+                r#"
+              AND s.history_backfill = 1
+              AND s.manual_share = 0
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            UNION ALL
+            SELECT b.sync_key
+            FROM sync_item_blobs b
+            CROSS JOIN sync_items s ON s.sync_key = b.sync_key
+            WHERE b.optional = 0
+              AND b.cloud_available = 0
+              AND b.local_available = 1
+              AND s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.deleted = 0
+              AND (
+                  (s.origin = 'local' AND s.cloud_blob_policy IN ('auto', 'requested'))
+                  OR s.cloud_blob_policy = 'requested'
+              )
+            "#,
+            );
     }
 
-    if !online_peer_ids.is_empty() {
-        pending_query.push(
-            r#"
-            OR (
-                s.prep_state = 'ready'
-                AND s.nonce IS NOT NULL
-                AND s.local_seq > 0
-                AND EXISTS (
-                    SELECT 1 FROM sync_peers p
-                    LEFT JOIN sync_item_targets t
-                      ON t.sync_key = s.sync_key AND t.target_id = ('peer:' || p.device_id)
-                    WHERE p.device_id IN (
+    for peer_id in online_peer_ids {
+        let target_id = format!("peer:{peer_id}");
+        let peer_cursors = super::delivery::load_target_push_cursors(pool, &target_id).await?;
+        pending_query
+            .push(
+                r#"
+            UNION ALL
+            SELECT s.sync_key
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = 
             "#,
-        );
-        let mut separated = pending_query.separated(", ");
-        for peer_id in online_peer_ids {
-            separated.push_bind(peer_id);
-        }
-        pending_query.push(
-            r#"
-                    )
-                      AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
-                )
             )
+            .push_bind(target_id.clone())
+            .push(
+                r#"
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > 
             "#,
-        );
+            )
+            .push_bind(peer_cursors.realtime)
+            .push(
+                r#"
+              AND (s.history_backfill = 0 OR s.manual_share = 1)
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            UNION ALL
+            SELECT s.sync_key
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = 
+            "#,
+            )
+            .push_bind(target_id)
+            .push(
+                r#"
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > 
+            "#,
+            )
+            .push_bind(peer_cursors.backfill)
+            .push(
+                r#"
+              AND s.history_backfill = 1
+              AND s.manual_share = 0
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            "#,
+            );
     }
+
+    pending_query.push(")");
 
     let pending: i64 = pending_query
         .build_query_scalar()
@@ -277,17 +331,17 @@ pub async fn status_counts(
     let manual: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(DISTINCT s.item_id)
-        FROM sync_items s
-        JOIN sync_item_targets t ON t.sync_key = s.sync_key
-        WHERE s.origin = 'local'
+        FROM sync_item_blobs b
+        CROSS JOIN sync_items s ON s.sync_key = b.sync_key
+        JOIN sync_item_targets t
+          ON t.sync_key = s.sync_key
+         AND t.target_id = 'cloud'
+         AND t.confirmed_content = 'metadata'
+        WHERE b.optional = 0
+          AND b.cloud_available = 0
+          AND s.origin = 'local'
           AND s.item_id IS NOT NULL
           AND s.cloud_blob_policy = 'defer'
-          AND t.target_id = 'cloud'
-          AND t.confirmed_content = 'metadata'
-          AND EXISTS (
-              SELECT 1 FROM sync_item_blobs b
-              WHERE b.sync_key = s.sync_key AND b.optional = 0 AND b.cloud_available = 0
-          )
         "#,
     )
     .fetch_one(pool)
@@ -313,6 +367,109 @@ pub async fn backfill_progress(
     if !cloud_enabled && online_peer_ids.is_empty() {
         return Ok(None);
     }
+
+    let mut remaining_query = sqlx::QueryBuilder::new(
+        r#"
+        SELECT COUNT(DISTINCT sync_key) FROM (
+            SELECT s.sync_key
+            FROM sync_items s
+            WHERE s.prep_state <> 'ready'
+              AND s.history_backfill = 1
+              AND s.manual_share = 0
+              AND s.deleted = 0
+              AND (
+        "#,
+    );
+    remaining_query
+        .push_bind(include_sensitive)
+        .push(" OR s.is_sensitive = 0)");
+
+    if cloud_enabled {
+        let cloud_cursors = super::delivery::load_target_push_cursors(pool, "cloud").await?;
+        remaining_query
+            .push(
+                r#"
+            UNION ALL
+            SELECT s.sync_key
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = 'cloud'
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > 
+            "#,
+            )
+            .push_bind(cloud_cursors.backfill)
+            .push(
+                r#"
+              AND s.history_backfill = 1
+              AND s.manual_share = 0
+              AND s.deleted = 0
+              AND (
+            "#,
+            )
+            .push_bind(include_sensitive)
+            .push(
+                r#"
+                OR s.is_sensitive = 0)
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            "#,
+            );
+    } else {
+        for peer_id in online_peer_ids {
+            let target_id = format!("peer:{peer_id}");
+            let peer_cursors = super::delivery::load_target_push_cursors(pool, &target_id).await?;
+            remaining_query
+                .push(
+                    r#"
+            UNION ALL
+            SELECT s.sync_key
+            FROM sync_items s
+            LEFT JOIN sync_item_targets t
+              ON t.sync_key = s.sync_key AND t.target_id = 
+            "#,
+                )
+                .push_bind(target_id)
+                .push(
+                    r#"
+            WHERE s.prep_state = 'ready'
+              AND s.has_payload = 1
+              AND s.item_key IS NOT NULL
+              AND s.local_seq > 0
+              AND s.local_seq > 
+            "#,
+                )
+                .push_bind(peer_cursors.backfill)
+                .push(
+                    r#"
+              AND s.history_backfill = 1
+              AND s.manual_share = 0
+              AND s.deleted = 0
+              AND (
+            "#,
+                )
+                .push_bind(include_sensitive)
+                .push(
+                    r#"
+                OR s.is_sensitive = 0)
+              AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
+            "#,
+                );
+        }
+    }
+    remaining_query.push(")");
+
+    let remaining: i64 = remaining_query
+        .build_query_scalar()
+        .fetch_one(pool)
+        .await
+        .context("count remaining automatic history backfill items")?;
+    if remaining <= 0 {
+        return Ok(None);
+    }
+
     let total: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*)
@@ -331,81 +488,6 @@ pub async fn backfill_progress(
         return Ok(None);
     }
 
-    let remaining: i64 = if cloud_enabled {
-        sqlx::query_scalar(
-            r#"
-            SELECT COUNT(*)
-            FROM sync_items s
-            LEFT JOIN sync_item_targets t
-              ON t.sync_key = s.sync_key AND t.target_id = 'cloud'
-            WHERE s.history_backfill = 1
-              AND s.manual_share = 0
-              AND s.deleted = 0
-              AND (? OR s.is_sensitive = 0)
-              AND (
-                  s.prep_state <> 'ready'
-                  OR (
-                      s.nonce IS NOT NULL
-                      AND s.local_seq > 0
-                      AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
-                  )
-              )
-            "#,
-        )
-        .bind(include_sensitive)
-        .fetch_one(pool)
-        .await
-        .context("count remaining cloud history backfill items")?
-    } else {
-        let mut query = sqlx::QueryBuilder::new(
-            r#"
-            SELECT COUNT(*)
-            FROM sync_items s
-            WHERE s.history_backfill = 1
-              AND s.manual_share = 0
-              AND s.deleted = 0
-              AND (
-            "#,
-        );
-        query.push_bind(include_sensitive).push(
-            r#"
-                 OR s.is_sensitive = 0)
-              AND (
-                  s.prep_state <> 'ready'
-                  OR (
-                      s.nonce IS NOT NULL
-                      AND s.local_seq > 0
-                      AND EXISTS (
-                          SELECT 1
-                          FROM sync_peers p
-                          LEFT JOIN sync_item_targets t
-                            ON t.sync_key = s.sync_key AND t.target_id = ('peer:' || p.device_id)
-                          WHERE p.device_id IN (
-            "#,
-        );
-        let mut separated = query.separated(", ");
-        for peer_id in online_peer_ids {
-            separated.push_bind(peer_id);
-        }
-        query.push(
-            r#"
-                          )
-                            AND (t.target_id IS NULL OR t.pushed_local_seq < s.local_seq)
-                      )
-                  )
-              )
-            "#,
-        );
-        query
-            .build_query_scalar()
-            .fetch_one(pool)
-            .await
-            .context("count remaining LAN history backfill items")?
-    };
-
-    if remaining <= 0 {
-        return Ok(None);
-    }
     let total_u64 = total as u64;
     let remaining_u64 = (remaining as u64).min(total_u64);
     Ok(Some(crate::sync::model::SyncBackfillProgress {
@@ -489,7 +571,7 @@ pub async fn item_statuses(
 
     let mut item_query = sqlx::QueryBuilder::new(
         "SELECT sync_key, item_id, origin, local_state, local_seq, prep_state, prep_error, \
-                cloud_blob_policy, remote_file_state, deleted, (nonce IS NOT NULL) AS has_snapshot \
+                cloud_blob_policy, remote_file_state, deleted, has_payload AS has_snapshot \
          FROM sync_items WHERE item_id IN (",
     );
     let mut separated = item_query.separated(", ");
@@ -669,8 +751,10 @@ async fn clear_group_runtime_on(
         "DELETE FROM sync_source_icon_uploads",
         "DELETE FROM sync_active_transfers",
         "DELETE FROM sync_peer_connections",
+        "DELETE FROM sync_target_cursors",
         "DELETE FROM sync_item_targets",
         "DELETE FROM sync_item_blobs",
+        "DELETE FROM sync_item_payloads",
         "DELETE FROM sync_items",
         "DELETE FROM sync_content_objects",
         "DELETE FROM sync_peers",

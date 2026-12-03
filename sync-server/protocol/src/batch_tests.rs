@@ -25,6 +25,7 @@ fn sample_write(index: u64, payload_bytes: usize) -> SyncItemWrite {
         ciphertext: vec![7; payload_bytes],
         blob_ids: Vec::new(),
         optional_blob_ids: Vec::new(),
+        inline_blobs: Vec::new(),
     }
 }
 

@@ -63,7 +63,7 @@ pub fn enqueue_local_item(
 /// Wakes the durable content materializer after delayed file metadata becomes available.
 pub fn notify_local_item_ready(app: &AppHandle) {
     if let Some(manager) = app.try_state::<Arc<SyncManager>>() {
-        manager.wake_content_outbox();
+        manager.wake_file_content_outbox();
     }
 }
 

@@ -1,4 +1,4 @@
-//! EcoPaste sync wire protocol (Per-Item State v32).
+//! EcoPaste sync wire protocol (Per-Item State v33).
 //!
 //! The cloud service only handles encrypted item snapshots and blob payloads.
 //! Clipboard plaintext and the group content key never cross this boundary.
@@ -13,9 +13,17 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 mod batch_tests;
 
 pub const ALPN: &[u8] = b"ecopaste/sync/2";
-pub const PROTOCOL_VERSION: u16 = 32;
+pub const PROTOCOL_VERSION: u16 = 33;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_ITEMS_PER_BATCH: u16 = 256;
+/// Maximum encrypted size of a single image attachment carried inline on LAN `SyncItems`.
+pub const LAN_INLINE_BLOB_MAX_BYTES: usize = 512 * 1024;
+/// Total inline attachment byte budget per LAN `SyncItems` request frame.
+pub const LAN_INLINE_BLOBS_BATCH_BUDGET_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum number of incremental items pushed inline on a single `WatchCloud` notification.
+pub const WATCH_INLINE_MAX_ITEMS: u16 = 16;
+/// Maximum combined encrypted snapshot bytes pushed inline on a single `WatchCloud` notification.
+pub const WATCH_INLINE_MAX_BYTES: usize = 128 * 1024;
 
 /// Default usage percentage that starts quota cleanup.
 pub const DEFAULT_QUOTA_TRIGGER_PERCENT: u32 = 90;
@@ -166,6 +174,16 @@ impl RemovedDevice {
     }
 }
 
+/// Small encrypted attachment carried inline inside a LAN `SyncItemWrite` for 1-RTT delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct InlineBlobPayload {
+    #[n(0)]
+    pub blob_id: String,
+    #[n(1)]
+    pub ciphertext: Vec<u8>,
+}
+
 /// One encrypted per-item snapshot pushed by a device.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
@@ -199,6 +217,9 @@ pub struct SyncItemWrite {
     /// Optional source application icon blob identifiers.
     #[n(10)]
     pub optional_blob_ids: Vec<String>,
+    /// Optional small encrypted image attachments piggybacked on LAN pushes (empty on Cloud).
+    #[n(11)]
+    pub inline_blobs: Vec<InlineBlobPayload>,
 }
 
 /// One encrypted per-item snapshot returned by the Hub or a LAN peer.
@@ -580,6 +601,12 @@ pub enum Response {
         latest_removed_at_ms: i64,
         #[n(2)]
         server_version: String,
+        /// Exclusive starting cursor covered by `items` when inline push is populated (`0` if empty).
+        #[n(3)]
+        cursor_from_seq: u64,
+        /// Optional small incremental items pushed inline on the watch stream for 1-RTT delivery.
+        #[n(4)]
+        items: Vec<SyncItemRecord>,
     },
     #[n(11)]
     CloudHealth {
@@ -890,6 +917,7 @@ mod tests {
                 ciphertext: vec![2, 3, 4],
                 blob_ids: vec!["b".repeat(64)],
                 optional_blob_ids: vec!["c".repeat(64)],
+                inline_blobs: Vec::new(),
             }],
             removed_devices: Vec::new(),
             limit: 64,
@@ -900,7 +928,7 @@ mod tests {
         let decoded: Request = read_frame(&mut server).await.unwrap();
 
         assert_eq!(decoded, request);
-        assert_eq!(PROTOCOL_VERSION, 32);
+        assert_eq!(PROTOCOL_VERSION, 33);
     }
 
     #[tokio::test]

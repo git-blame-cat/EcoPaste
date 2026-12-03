@@ -244,12 +244,12 @@ pub async fn stage_content_on(
             kind = excluded.kind,
             is_sensitive = excluded.is_sensitive,
             deleted = CASE
-                WHEN sync_items.nonce IS NULL THEN 0
+                WHEN sync_items.has_payload = 0 THEN 0
                 ELSE sync_items.deleted
             END,
             is_present = 1,
             protected = CASE
-                WHEN sync_items.nonce IS NULL THEN (
+                WHEN sync_items.has_payload = 0 THEN (
                     MAX(sync_items.is_favorite, excluded.is_favorite)
                     OR MAX(sync_items.is_pinned, excluded.is_pinned)
                 )
@@ -364,7 +364,7 @@ pub async fn cancel_content_prep(pool: &SqlitePool, local_seq: i64) -> Result<()
         DELETE FROM sync_items
         WHERE local_seq = ?
           AND prep_state = 'pending_content'
-          AND nonce IS NULL
+          AND has_payload = 0
         "#,
     )
     .bind(local_seq)
@@ -411,7 +411,7 @@ pub async fn cancel_content_prep_for_item(
         WHERE item_id = ?
           AND source_revision = ?
           AND prep_state = 'pending_content'
-          AND nonce IS NULL
+          AND has_payload = 0
         "#,
     )
     .bind(item_id)
@@ -470,7 +470,7 @@ pub async fn mark_local_favorite_on(
             is_sensitive = excluded.is_sensitive,
             is_favorite = excluded.is_favorite,
             protected = CASE
-                WHEN sync_items.nonce IS NULL AND sync_items.is_present <> 0
+                WHEN sync_items.has_payload = 0 AND sync_items.is_present <> 0
                 THEN (excluded.is_favorite OR sync_items.is_pinned)
                 ELSE sync_items.protected
             END,
@@ -531,7 +531,7 @@ pub async fn mark_local_pinned_on(
             is_sensitive = excluded.is_sensitive,
             is_pinned = excluded.is_pinned,
             protected = CASE
-                WHEN sync_items.nonce IS NULL AND sync_items.is_present <> 0
+                WHEN sync_items.has_payload = 0 AND sync_items.is_present <> 0
                 THEN (sync_items.is_favorite OR excluded.is_pinned)
                 ELSE sync_items.protected
             END,
@@ -641,11 +641,11 @@ pub async fn mark_local_deleted_on(
             item_id = NULL,
             is_sensitive = excluded.is_sensitive,
             deleted = CASE
-                WHEN sync_items.nonce IS NULL THEN 1
+                WHEN sync_items.has_payload = 0 THEN 1
                 ELSE sync_items.deleted
             END,
             protected = CASE
-                WHEN sync_items.nonce IS NULL THEN 0
+                WHEN sync_items.has_payload = 0 THEN 0
                 ELSE sync_items.protected
             END,
             is_present = 0,
@@ -709,7 +709,8 @@ pub async fn next_pending_content(
                s.history_backfill, s.manual_share, s.cloud_blob_policy, s.prep_error
         FROM sync_items s
         JOIN clipboard_items c ON c.id = s.item_id
-        WHERE s.prep_state = 'pending_content'
+        WHERE s.prep_state <> 'ready'
+          AND s.prep_state = 'pending_content'
           AND s.is_present = 1
           AND (s.next_prep_at IS NULL OR s.next_prep_at <= ?)
           AND (? OR s.is_sensitive = 0 OR s.manual_share = 1)
@@ -786,7 +787,8 @@ pub async fn next_content_retry_at(
         SELECT MIN(s.next_prep_at)
         FROM sync_items s
         JOIN clipboard_items c ON c.id = s.item_id
-        WHERE s.prep_state = 'pending_content'
+        WHERE s.prep_state <> 'ready'
+          AND s.prep_state = 'pending_content'
           AND s.is_present = 1
           AND s.next_prep_at IS NOT NULL
           AND (? OR s.is_sensitive = 0 OR s.manual_share = 1)
@@ -852,7 +854,8 @@ pub async fn next_pending_state(
         SELECT sync_key, item_id, is_sensitive, deleted, is_present,
                is_favorite, is_pinned, note, local_seq
         FROM sync_items
-        WHERE prep_state = 'pending_state'
+        WHERE prep_state <> 'ready'
+          AND prep_state = 'pending_state'
           AND (? OR is_sensitive = 0)
         ORDER BY payload_updated_at_ms DESC, local_seq DESC
         LIMIT 1
@@ -905,13 +908,15 @@ pub async fn has_pending_realtime_outbox(
         SELECT EXISTS (
             SELECT 1
             FROM sync_items s
-            WHERE s.prep_state = 'pending_state'
+            WHERE s.prep_state <> 'ready'
+              AND s.prep_state = 'pending_state'
               AND (? OR s.is_sensitive = 0)
             UNION ALL
             SELECT 1
             FROM sync_items s
             JOIN clipboard_items c ON c.id = s.item_id
-            WHERE s.prep_state = 'pending_content'
+            WHERE s.prep_state <> 'ready'
+              AND s.prep_state = 'pending_content'
               AND s.is_present = 1
               AND (s.history_backfill = 0 OR s.manual_share = 1)
               AND (s.next_prep_at IS NULL OR s.next_prep_at <= ?)
