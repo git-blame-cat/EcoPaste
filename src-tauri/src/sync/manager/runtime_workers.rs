@@ -606,7 +606,7 @@ pub(super) fn spawn_endpoint_watchers(
             if let Some(mdns) = address_mdns.as_ref() {
                 manager.configure_mdns_multicast(mdns, &address).await;
             }
-            let current_lan_interfaces = lan_multicast_interfaces_v4(&address);
+            let current_lan_interfaces = manager.active_lan_multicast_interfaces_v4(&address);
             if initial {
                 initial = false;
                 last_lan_interfaces = current_lan_interfaces;
