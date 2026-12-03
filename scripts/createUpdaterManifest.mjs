@@ -12,6 +12,49 @@ const updaterBundles = [
   { signed: false, suffix: "_x86_64.apk", target: "android-x86_64" },
 ];
 
+/** Compare two semver strings; returns 1 if a > b, -1 if a < b, 0 if equal. */
+export function compareSemver(a, b) {
+  const parse = (value) => {
+    const [core, pre] = String(value).split("+")[0].split("-");
+    return {
+      nums: core.split(".").map((part) => Number.parseInt(part, 10)),
+      pre: pre ? pre.split(".") : [],
+    };
+  };
+  const left = parse(a);
+  const right = parse(b);
+
+  for (let index = 0; index < 3; index += 1) {
+    if (left.nums[index] !== right.nums[index]) {
+      return left.nums[index] > right.nums[index] ? 1 : -1;
+    }
+  }
+
+  if (left.pre.length === 0 && right.pre.length === 0) return 0;
+  if (left.pre.length === 0) return 1;
+  if (right.pre.length === 0) return -1;
+
+  const length = Math.max(left.pre.length, right.pre.length);
+  for (let index = 0; index < length; index += 1) {
+    const leftPart = left.pre[index];
+    const rightPart = right.pre[index];
+    if (leftPart === undefined) return -1;
+    if (rightPart === undefined) return 1;
+
+    const leftNum = /^\d+$/.test(leftPart) ? Number(leftPart) : null;
+    const rightNum = /^\d+$/.test(rightPart) ? Number(rightPart) : null;
+    if (leftNum !== null && rightNum !== null) {
+      if (leftNum !== rightNum) return leftNum > rightNum ? 1 : -1;
+      continue;
+    }
+    if (leftNum !== null) return -1;
+    if (rightNum !== null) return 1;
+    if (leftPart !== rightPart) return leftPart > rightPart ? 1 : -1;
+  }
+
+  return 0;
+}
+
 /** Strip the top `# <version>` heading from release notes markdown. */
 export function extractReleaseNotesBody(markdown) {
   if (!markdown) {
@@ -26,6 +69,23 @@ export function extractReleaseNotesBody(markdown) {
   return lines.join("\n").trim();
 }
 
+function selectTargetBundles({ androidOnly, targets }) {
+  if (targets?.length) {
+    const unknown = targets.filter(
+      (target) => !updaterBundles.some((bundle) => bundle.target === target),
+    );
+    if (unknown.length > 0) {
+      throw new Error(`Unknown updater target(s): ${unknown.join(", ")}`);
+    }
+
+    return updaterBundles.filter((bundle) => targets.includes(bundle.target));
+  }
+
+  return androidOnly
+    ? updaterBundles.filter((bundle) => bundle.signed === false)
+    : updaterBundles;
+}
+
 /** Build flat per-target updater manifests from uploaded release assets. */
 export function buildUpdaterManifests(
   version,
@@ -35,9 +95,11 @@ export function buildUpdaterManifests(
 ) {
   const {
     androidOnly = false,
+    existingVersions = {},
     notes = "",
     publishedAt = new Date(),
     releaseDownloadBaseUrl,
+    targets,
   } = options;
   if (!releaseDownloadBaseUrl) {
     throw new Error("Release download base URL is missing");
@@ -46,15 +108,19 @@ export function buildUpdaterManifests(
   const baseUrl = releaseDownloadBaseUrl.replace(/\/$/, "");
   const pubDate = publishedAt.toISOString();
   const manifests = {};
-  const targetBundles = androidOnly
-    ? updaterBundles.filter((bundle) => bundle.signed === false)
-    : updaterBundles;
+  const explicitTargetFilter = Boolean(targets?.length);
+  const targetBundles = selectTargetBundles({ androidOnly, targets });
 
   for (const bundle of targetBundles) {
+    const existingVersion = existingVersions[bundle.target];
+    if (existingVersion && compareSemver(version, existingVersion) < 0) {
+      continue;
+    }
+
     const name = `EcoPaste_${version}${bundle.suffix}`;
     const asset = assets.find((candidate) => candidate.name === name);
     if (!asset?.url) {
-      if (bundle.optional) {
+      if (bundle.optional && !explicitTargetFilter) {
         continue;
       }
       throw new Error(`Missing updater asset: ${name}`);
@@ -80,7 +146,7 @@ export function buildUpdaterManifests(
 
     const signature = signatures[`${name}.sig`]?.trim() ?? "";
     if (!signature) {
-      if (bundle.optional) {
+      if (bundle.optional && !explicitTargetFilter) {
         continue;
       }
       throw new Error(`Missing updater signature: ${name}.sig`);
@@ -107,6 +173,42 @@ async function fetchOrThrow(url, options) {
   return response;
 }
 
+async function fetchExistingVersions(apiUrl, repository, headers, targets) {
+  const releaseResponse = await fetch(
+    `${apiUrl}/repos/${repository}/releases/tags/updater`,
+    { headers },
+  );
+  if (releaseResponse.status === 404) {
+    return {};
+  }
+  if (!releaseResponse.ok) {
+    throw new Error(
+      `GitHub API request failed (${releaseResponse.status}): ${releaseResponse.url}`,
+    );
+  }
+
+  const release = await releaseResponse.json();
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const existingVersions = {};
+
+  for (const target of targets) {
+    const asset = assets.find((item) => item.name === `${target}.json`);
+    if (!asset?.url) {
+      continue;
+    }
+
+    const response = await fetchOrThrow(asset.url, {
+      headers: { ...headers, Accept: "application/octet-stream" },
+    });
+    const manifest = await response.json();
+    if (typeof manifest?.version === "string") {
+      existingVersions[target] = manifest.version;
+    }
+  }
+
+  return existingVersions;
+}
+
 async function main() {
   const {
     GITHUB_API_URL: apiUrl,
@@ -118,6 +220,7 @@ async function main() {
     GITHUB_SERVER_URL: serverUrl,
     TAG_NAME: tagName,
     UPDATER_MANIFEST_DIR: outputDir,
+    UPDATER_TARGETS: rawTargets,
   } = process.env;
   if (
     !apiUrl ||
@@ -132,6 +235,14 @@ async function main() {
     throw new Error("Updater manifest environment is incomplete");
   }
 
+  const targets = rawTargets
+    ? rawTargets
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : undefined;
+  const androidOnly = process.env.ANDROID_ONLY === "true";
+  const selectedBundles = selectTargetBundles({ androidOnly, targets });
   const headers = {
     Accept: "application/vnd.github+json",
     Authorization: `Bearer ${token}`,
@@ -143,21 +254,18 @@ async function main() {
     { headers },
   );
   const assets = await assetsResponse.json();
-  const androidOnly = process.env.ANDROID_ONLY === "true";
-  const signatureNames = androidOnly
-    ? []
-    : updaterBundles
-        .filter((bundle) => bundle.signed !== false)
-        .map((bundle) => `EcoPaste_${version}${bundle.suffix}.sig`);
+  const signatureNames = selectedBundles
+    .filter((bundle) => bundle.signed !== false)
+    .map((bundle) => `EcoPaste_${version}${bundle.suffix}.sig`);
   const signatures = {};
 
   for (const name of signatureNames) {
     const asset = assets.find((candidate) => candidate.name === name);
     if (!asset?.url) {
-      const bundle = updaterBundles.find(
+      const bundle = selectedBundles.find(
         (candidate) => `EcoPaste_${version}${candidate.suffix}.sig` === name,
       );
-      if (bundle?.optional) {
+      if (bundle?.optional && !targets?.length) {
         continue;
       }
       throw new Error(`Missing updater signature: ${name}`);
@@ -169,14 +277,22 @@ async function main() {
     signatures[name] = await response.text();
   }
 
+  const existingVersions = await fetchExistingVersions(
+    apiUrl,
+    repository,
+    headers,
+    selectedBundles.map((bundle) => bundle.target),
+  );
   const notes = releaseNotesPath
     ? extractReleaseNotesBody(await readFile(releaseNotesPath, "utf8"))
     : "";
   const releaseDownloadBaseUrl = `${serverUrl}/${repository}/releases/download/${encodeURIComponent(tagName)}`;
   const manifests = buildUpdaterManifests(version, assets, signatures, {
     androidOnly,
+    existingVersions,
     notes,
     releaseDownloadBaseUrl,
+    targets,
   });
 
   await rm(outputDir, { force: true, recursive: true });

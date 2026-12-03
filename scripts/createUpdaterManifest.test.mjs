@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   buildUpdaterManifests,
+  compareSemver,
   extractReleaseNotesBody,
 } from "./createUpdaterManifest.mjs";
 
@@ -145,6 +146,29 @@ test("rejects Android updater assets without a SHA-256 digest", () => {
   );
 });
 
+test("builds only requested targets and skips targets with newer existing versions", () => {
+  const manifests = buildUpdaterManifests(
+    version,
+    [assets[2], assets[3]],
+    { "EcoPaste_1.2.3_x64-setup.exe.sig": "signature-3" },
+    {
+      existingVersions: {
+        "android-aarch64": "1.2.4",
+        "windows-x86_64": "1.2.2",
+      },
+      publishedAt: new Date("2026-10-20T12:00:00.000Z"),
+      releaseDownloadBaseUrl:
+        "https://github.com/example/EcoPaste/releases/download/v1.2.3",
+      targets: ["windows-x86_64", "android-aarch64"],
+    },
+  );
+
+  assert.deepEqual(Object.keys(manifests), ["windows-x86_64"]);
+  assert.equal(compareSemver("1.2.3", "1.2.4"), -1);
+  assert.equal(compareSemver("1.2.3", "1.2.3-beta.1"), 1);
+  assert.equal(compareSemver("1.2.3", "1.2.3"), 0);
+});
+
 test("builds desktop targets in parallel and publishes per-target updater manifests", async () => {
   const workflow = await readFile(
     new URL("../.github/workflows/release.yml", import.meta.url),
@@ -152,6 +176,7 @@ test("builds desktop targets in parallel and publishes per-target updater manife
   );
 
   assert.doesNotMatch(workflow, /max-parallel:\s*1/);
+  assert.doesNotMatch(workflow, /releaseDraft:\s*true/);
   assert.match(
     workflow,
     /label: macOS Apple Silicon\n\s+os: macos-latest[\s\S]*?target: aarch64-apple-darwin/,
@@ -169,6 +194,6 @@ test("builds desktop targets in parallel and publishes per-target updater manife
   assert.match(workflow, /gh release upload updater/);
   assert.equal(
     workflow.match(/node scripts\/createUpdaterManifest\.mjs/g)?.length,
-    1,
+    3,
   );
 });

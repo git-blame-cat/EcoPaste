@@ -29,8 +29,7 @@ function workflowRun(name) {
 const validation = workflowRun("Validate release notes")
   .split("<<'NODE'\n")[1]
   .split("\nNODE")[0];
-const preparation = workflowRun("Validate version and create draft release");
-const publication = workflowRun("Publish completed release");
+const preparation = workflowRun("Validate version and create release");
 
 /** Create disposable version files without accessing the real release CLI. */
 async function fixture(
@@ -141,8 +140,8 @@ async function runRelease(t, script, state = "new") {
       printf '\\n' >> "$TEST_RELEASE_CALLS"
       if [[ "$2" == view ]]; then
         case "$*" in
-          *'--json isDraft'*)
-            if [[ "$TEST_RELEASE_STATE" == published ]]; then printf 'false\\n'; else printf 'true\\n'; fi;;
+          *'--json assets'*)
+            if [[ "$TEST_RELEASE_STATE" == published ]]; then printf '1\\n'; else printf '0\\n'; fi;;
           *'--json databaseId'*) printf '123\\n';;
           *) if [[ "$TEST_RELEASE_STATE" == new ]]; then return 1; fi;;
         esac
@@ -188,8 +187,8 @@ async function runRelease(t, script, state = "new") {
   return { calls, directory, failure };
 }
 
-for (const state of ["new", "draft"]) {
-  test(`${state === "new" ? "新建" : "复用"}草稿时使用完整版本正文`, {
+for (const state of ["new", "empty"]) {
+  test(`${state === "new" ? "新建" : "复用空"} Release 时直接发布并使用完整版本正文`, {
     skip: process.platform === "win32",
   }, async (t) => {
     const { calls, directory, failure } = await runRelease(
@@ -203,6 +202,7 @@ for (const state of ["new", "draft"]) {
     });
     assert.equal(writes.length, 1);
     assert.equal(writes[0][1], state === "new" ? "create" : "edit");
+    assert.ok(!writes[0].includes("--draft"));
     assert.equal(
       writes[0][writes[0].indexOf("--notes-file") + 1],
       "docs/releases/1.1.141.md",
@@ -226,28 +226,5 @@ test("已发布版本仍拒绝覆盖", {
       return args[1] === "view";
     }),
     true,
-  );
-});
-
-test("完成发布时再次原样写入版本正文", {
-  skip: process.platform === "win32",
-}, async (t) => {
-  const { calls, directory, failure } = await runRelease(
-    t,
-    publication,
-    "draft",
-  );
-  assert.equal(failure, null);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][1], "edit");
-  assert.ok(calls[0].includes("--draft=false"));
-  assert.ok(calls[0].includes("--prerelease=false"));
-  assert.equal(
-    calls[0][calls[0].indexOf("--notes-file") + 1],
-    "docs/releases/1.1.141.md",
-  );
-  assert.equal(
-    await readFile(join(directory, "published-notes.md"), "utf8"),
-    await readFile(join(directory, "docs", "releases", "1.1.141.md"), "utf8"),
   );
 });

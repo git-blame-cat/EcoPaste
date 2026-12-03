@@ -56,7 +56,7 @@ jobs:
           console.log(`Validated ${path}`);
           NODE
 
-      - name: Validate version and create draft release
+      - name: Validate version and create release
         id: release
         shell: bash
         env:
@@ -123,16 +123,25 @@ jobs:
           fi
 
           if gh release view "${tag_name}" >/dev/null 2>&1; then
-            is_draft="$(gh release view "${tag_name}" --json isDraft --jq .isDraft)"
-            if [[ "${is_draft}" != "true" ]]; then
+            asset_count="$(gh release view "${tag_name}" --json assets --jq '.assets | length')"
+            if [[ "${asset_count}" != "0" ]]; then
               echo "::error::Release '${tag_name}' is already published. Bump the project version for a new commit."
               exit 1
             fi
-            gh release edit "${tag_name}" --notes-file "${notes_file}"
+            edit_args=(
+              "${tag_name}"
+              --draft=false
+              --notes-file "${notes_file}"
+            )
+            if [[ "${prerelease}" == "true" ]]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false)
+            fi
+            gh release edit "${edit_args[@]}"
           else
             release_args=(
               "${tag_name}"
-              --draft
               --notes-file "${notes_file}"
               --target "${target_sha}"
               --title "${tag_name}"
@@ -152,6 +161,30 @@ jobs:
             echo "tag_name=${tag_name}"
             echo "version=${version}"
           } >> "${GITHUB_OUTPUT}"
+
+      - name: Ensure updater manifest release
+        shell: bash
+        env:
+          GITHUB_API_URL: ${{ github.api_url }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GH_REPO}/releases/tags/updater")"
+          if [[ "${status}" == "404" ]]; then
+            gh release create updater \
+              --prerelease \
+              --latest=false \
+              --target "${GITHUB_SHA}" \
+              --title "Updater Manifests" \
+              --notes "Per-target updater manifests for EcoPaste."
+          elif [[ "${status}" != "200" ]]; then
+            echo "::error::Failed to query updater release (HTTP ${status})." >&2
+            exit 1
+          fi
 
   build-windows:
     name: Build Windows x64
@@ -214,11 +247,41 @@ jobs:
         with:
           args: --target x86_64-pc-windows-msvc --config src-tauri/tauri.release.conf.json
           prerelease: ${{ needs.release-metadata.outputs.prerelease }}
-          releaseDraft: true
+          releaseDraft: false
           releaseId: ${{ needs.release-metadata.outputs.release_id }}
           retryAttempts: 3
           tagName: ${{ needs.release-metadata.outputs.tag_name }}
           uploadUpdaterJson: false
+
+      - name: Publish Windows updater manifest
+        shell: bash
+        env:
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.release-metadata.outputs.release_id }}
+          RELEASE_NOTES_PATH: docs/releases/${{ needs.release-metadata.outputs.version }}.md
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+          UPDATER_MANIFEST_DIR: ${{ runner.temp }}/ecopaste-updater
+          UPDATER_TARGETS: windows-x86_64
+        run: |
+          set -euo pipefail
+          node scripts/createUpdaterManifest.mjs
+          shopt -s nullglob
+          manifests=("${UPDATER_MANIFEST_DIR}"/*.json)
+          if (( ${#manifests[@]} == 0 )); then
+            echo "Target updater manifest is already at a newer version; skipping upload."
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload updater "${manifests[@]}" --clobber; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
 
   build-macos:
     name: Build ${{ matrix.label }}
@@ -237,10 +300,12 @@ jobs:
             label: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
+            updater_target: darwin-aarch64
           - bundle_arch: x64
             label: macOS Intel
             os: macos-26-intel
             target: x86_64-apple-darwin
+            updater_target: darwin-x86_64
     steps:
       - name: Checkout release
         uses: actions/checkout@v4
@@ -303,7 +368,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
-          releaseDraft: true
+          releaseDraft: false
           retryAttempts: 3
           uploadUpdaterJson: false
 
@@ -346,6 +411,36 @@ jobs:
             "${release_assets}/EcoPaste_${RELEASE_VERSION}_${BUNDLE_ARCH}.app.tar.gz" \
             "${release_assets}/EcoPaste_${RELEASE_VERSION}_${BUNDLE_ARCH}.app.tar.gz.sig" \
             --clobber
+
+      - name: Publish macOS updater manifest
+        shell: bash
+        env:
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.release-metadata.outputs.release_id }}
+          RELEASE_NOTES_PATH: docs/releases/${{ needs.release-metadata.outputs.version }}.md
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+          UPDATER_MANIFEST_DIR: ${{ runner.temp }}/ecopaste-updater
+          UPDATER_TARGETS: ${{ matrix.updater_target }}
+        run: |
+          set -euo pipefail
+          node scripts/createUpdaterManifest.mjs
+          shopt -s nullglob
+          manifests=("${UPDATER_MANIFEST_DIR}"/*.json)
+          if (( ${#manifests[@]} == 0 )); then
+            echo "Target updater manifest is already at a newer version; skipping upload."
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload updater "${manifests[@]}" --clobber; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
 
   build-android:
     name: Build Android ${{ matrix.label }}
@@ -443,89 +538,68 @@ jobs:
           args: --apk --split-per-abi --target ${{ matrix.tauri_target }} --config src-tauri/tauri.release.conf.json
           mobile: android
           prerelease: ${{ needs.release-metadata.outputs.prerelease }}
-          releaseDraft: true
+          releaseDraft: false
           releaseId: ${{ needs.release-metadata.outputs.release_id }}
           retryAttempts: 3
           tagName: ${{ needs.release-metadata.outputs.tag_name }}
 
-  publish-release:
-    name: Publish Release
-    needs:
-      - release-metadata
-      - build-windows
-      - build-macos
-      - build-android
-    if: ${{ always() && needs.release-metadata.result == 'success' && needs.build-android.result == 'success' && (needs.release-metadata.outputs.android_only == 'true' || needs.build-windows.result == 'success') }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: updater-manifest
-      cancel-in-progress: false
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - name: Checkout release notes
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release-metadata.outputs.tag_name }}
-
-      - name: Publish completed release
+      - name: Publish Android updater manifest
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
-          GH_REPO: ${{ github.repository }}
-          PRERELEASE: ${{ needs.release-metadata.outputs.prerelease }}
-          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
-          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
-        run: |
-          set -euo pipefail
-
-          args=("${TAG_NAME}" --draft=false --notes-file "docs/releases/${RELEASE_VERSION}.md")
-          if [[ "${PRERELEASE}" == "true" ]]; then
-            args+=(--prerelease)
-          else
-            args+=(--prerelease=false)
-          fi
-          gh release edit "${args[@]}"
-
-      - name: Create updater manifest
-        shell: bash
-        env:
-          ANDROID_ONLY: ${{ needs.release-metadata.outputs.android_only }}
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_ID: ${{ needs.release-metadata.outputs.release_id }}
           RELEASE_NOTES_PATH: docs/releases/${{ needs.release-metadata.outputs.version }}.md
-          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
           RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
           UPDATER_MANIFEST_DIR: ${{ runner.temp }}/ecopaste-updater
+          UPDATER_TARGETS: android-${{ matrix.tauri_target }}
         run: |
           set -euo pipefail
           node scripts/createUpdaterManifest.mjs
-          status="$(curl -s -o /dev/null -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "${GITHUB_API_URL}/repos/${GH_REPO}/releases/tags/updater")"
-          if [[ "${status}" == "404" ]]; then
-            gh release create updater \
-              --prerelease \
-              --latest=false \
-              --target "${GITHUB_SHA}" \
-              --title "Updater Manifests" \
-              --notes "Per-target updater manifests for EcoPaste."
-          elif [[ "${status}" != "200" ]]; then
-            echo "::error::Failed to query updater release (HTTP ${status})." >&2
-            exit 1
-          fi
           shopt -s nullglob
           manifests=("${UPDATER_MANIFEST_DIR}"/*.json)
           if (( ${#manifests[@]} == 0 )); then
-            echo "::error::No updater manifests generated." >&2
-            exit 1
+            echo "Target updater manifest is already at a newer version; skipping upload."
+            exit 0
           fi
-          gh release upload updater "${manifests[@]}" --clobber
+          for attempt in 1 2 3; do
+            if gh release upload updater "${manifests[@]}" --clobber; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+
+  finalize-release:
+    name: Finalize Release
+    needs:
+      - release-metadata
+      - build-windows
+      - build-macos
+      - build-android
+    if: ${{ always() && needs.release-metadata.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Delete empty failed release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.release-metadata.outputs.release_id }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          asset_count="$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets" --jq 'length')"
+          if [[ "${asset_count}" == "0" ]]; then
+            gh api --method DELETE "repos/${GH_REPO}/releases/${RELEASE_ID}"
+            echo "Removed empty release ${TAG_NAME}; Git tag retained."
+          fi
 
       - name: Clean superseded failed release drafts
         if: needs.release-metadata.outputs.prerelease == 'false'
@@ -567,7 +641,7 @@ jobs:
 
   cleanup-caches:
     name: Clean Superseded Cargo Caches
-    needs: publish-release
+    needs: finalize-release
     runs-on: ubuntu-latest
     permissions:
       actions: write
