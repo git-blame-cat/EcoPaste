@@ -1,30 +1,33 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const updaterBundles = [
-  {
-    optional: true,
-    platforms: ["darwin-aarch64", "darwin-aarch64-app"],
-    suffix: "_aarch64.app.tar.gz",
-  },
-  {
-    optional: true,
-    platforms: ["darwin-x86_64", "darwin-x86_64-app"],
-    suffix: "_x64.app.tar.gz",
-  },
-  {
-    platforms: ["windows-x86_64", "windows-x86_64-nsis"],
-    suffix: "_x64-setup.exe",
-  },
-  { platforms: ["android-aarch64"], signed: false, suffix: "_arm64.apk" },
-  { platforms: ["android-armv7"], signed: false, suffix: "_arm.apk" },
-  { platforms: ["android-i686"], signed: false, suffix: "_x86.apk" },
-  { platforms: ["android-x86_64"], signed: false, suffix: "_x86_64.apk" },
+  { optional: true, suffix: "_aarch64.app.tar.gz", target: "darwin-aarch64" },
+  { optional: true, suffix: "_x64.app.tar.gz", target: "darwin-x86_64" },
+  { suffix: "_x64-setup.exe", target: "windows-x86_64" },
+  { signed: false, suffix: "_arm64.apk", target: "android-aarch64" },
+  { signed: false, suffix: "_arm.apk", target: "android-armv7" },
+  { signed: false, suffix: "_x86.apk", target: "android-i686" },
+  { signed: false, suffix: "_x86_64.apk", target: "android-x86_64" },
 ];
 
-/** Build and validate the cross-platform updater manifest from uploaded release assets. */
-export function buildUpdaterManifest(
+/** Strip the top `# <version>` heading from release notes markdown. */
+export function extractReleaseNotesBody(markdown) {
+  if (!markdown) {
+    return "";
+  }
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]?.startsWith("# ")) {
+    lines.shift();
+  }
+
+  return lines.join("\n").trim();
+}
+
+/** Build flat per-target updater manifests from uploaded release assets. */
+export function buildUpdaterManifests(
   version,
   assets,
   signatures,
@@ -32,6 +35,7 @@ export function buildUpdaterManifest(
 ) {
   const {
     androidOnly = false,
+    notes = "",
     publishedAt = new Date(),
     releaseDownloadBaseUrl,
   } = options;
@@ -39,7 +43,9 @@ export function buildUpdaterManifest(
     throw new Error("Release download base URL is missing");
   }
 
-  const platforms = {};
+  const baseUrl = releaseDownloadBaseUrl.replace(/\/$/, "");
+  const pubDate = publishedAt.toISOString();
+  const manifests = {};
   const targetBundles = androidOnly
     ? updaterBundles.filter((bundle) => bundle.signed === false)
     : updaterBundles;
@@ -54,37 +60,42 @@ export function buildUpdaterManifest(
       throw new Error(`Missing updater asset: ${name}`);
     }
 
-    const signature =
-      bundle.signed === false ? "" : (signatures[`${name}.sig`]?.trim() ?? "");
-    if (bundle.signed !== false && !signature) {
+    const url = `${baseUrl}/${encodeURIComponent(name)}`;
+
+    if (bundle.signed === false) {
+      const digest = asset.digest?.trim();
+      if (!digest?.startsWith("sha256:")) {
+        throw new Error(`Missing APK SHA-256 digest: ${name}`);
+      }
+
+      manifests[bundle.target] = {
+        notes,
+        pub_date: pubDate,
+        sha256: digest.slice("sha256:".length),
+        url,
+        version,
+      };
+      continue;
+    }
+
+    const signature = signatures[`${name}.sig`]?.trim() ?? "";
+    if (!signature) {
       if (bundle.optional) {
         continue;
       }
       throw new Error(`Missing updater signature: ${name}.sig`);
     }
-    const digest = bundle.signed === false ? asset.digest?.trim() : "";
-    if (bundle.signed === false && !digest?.startsWith("sha256:")) {
-      throw new Error(`Missing APK SHA-256 digest: ${name}`);
-    }
 
-    for (const platform of bundle.platforms) {
-      platforms[platform] = {
-        signature,
-        url:
-          bundle.signed === false
-            ? `${releaseDownloadBaseUrl.replace(/\/$/, "")}/${encodeURIComponent(name)}`
-            : asset.url,
-        ...(digest ? { sha256: digest.slice("sha256:".length) } : {}),
-      };
-    }
+    manifests[bundle.target] = {
+      notes,
+      pub_date: pubDate,
+      signature,
+      url,
+      version,
+    };
   }
 
-  return {
-    notes: "",
-    platforms,
-    pub_date: publishedAt.toISOString(),
-    version,
-  };
+  return manifests;
 }
 
 async function fetchOrThrow(url, options) {
@@ -102,10 +113,11 @@ async function main() {
     GH_REPO: repository,
     GH_TOKEN: token,
     RELEASE_ID: releaseId,
+    RELEASE_NOTES_PATH: releaseNotesPath,
     RELEASE_VERSION: version,
     GITHUB_SERVER_URL: serverUrl,
     TAG_NAME: tagName,
-    UPDATER_MANIFEST_PATH: outputPath,
+    UPDATER_MANIFEST_DIR: outputDir,
   } = process.env;
   if (
     !apiUrl ||
@@ -115,7 +127,7 @@ async function main() {
     !version ||
     !serverUrl ||
     !tagName ||
-    !outputPath
+    !outputDir
   ) {
     throw new Error("Updater manifest environment is incomplete");
   }
@@ -157,13 +169,24 @@ async function main() {
     signatures[name] = await response.text();
   }
 
+  const notes = releaseNotesPath
+    ? extractReleaseNotesBody(await readFile(releaseNotesPath, "utf8"))
+    : "";
   const releaseDownloadBaseUrl = `${serverUrl}/${repository}/releases/download/${encodeURIComponent(tagName)}`;
-  const manifest = buildUpdaterManifest(version, assets, signatures, {
+  const manifests = buildUpdaterManifests(version, assets, signatures, {
     androidOnly,
+    notes,
     releaseDownloadBaseUrl,
   });
-  await mkdir(dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  await rm(outputDir, { force: true, recursive: true });
+  await mkdir(outputDir, { recursive: true });
+
+  for (const [target, manifest] of Object.entries(manifests)) {
+    const filePath = join(outputDir, `${target}.json`);
+    await mkdir(dirname(filePath), { recursive: true });
+    await writeFile(filePath, `${JSON.stringify(manifest, null, 2)}\n`);
+  }
 }
 
 if (

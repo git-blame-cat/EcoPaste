@@ -457,6 +457,9 @@ jobs:
       - build-android
     if: ${{ always() && needs.release-metadata.result == 'success' && needs.build-android.result == 'success' && (needs.release-metadata.outputs.android_only == 'true' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: updater-manifest
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
@@ -465,23 +468,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.release-metadata.outputs.tag_name }}
-
-      - name: Create updater manifest
-        shell: bash
-        env:
-          ANDROID_ONLY: ${{ needs.release-metadata.outputs.android_only }}
-          GITHUB_API_URL: ${{ github.api_url }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_ID: ${{ needs.release-metadata.outputs.release_id }}
-          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
-          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
-          UPDATER_MANIFEST_PATH: ${{ runner.temp }}/ecopaste-updater/latest.json
-        run: |
-          set -euo pipefail
-          node scripts/createUpdaterManifest.mjs
-          gh release upload "${TAG_NAME}" "${UPDATER_MANIFEST_PATH}#latest.json" --clobber
 
       - name: Publish completed release
         shell: bash
@@ -501,6 +487,45 @@ jobs:
             args+=(--prerelease=false)
           fi
           gh release edit "${args[@]}"
+
+      - name: Create updater manifest
+        shell: bash
+        env:
+          ANDROID_ONLY: ${{ needs.release-metadata.outputs.android_only }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.release-metadata.outputs.release_id }}
+          RELEASE_NOTES_PATH: docs/releases/${{ needs.release-metadata.outputs.version }}.md
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          UPDATER_MANIFEST_DIR: ${{ runner.temp }}/ecopaste-updater
+        run: |
+          set -euo pipefail
+          node scripts/createUpdaterManifest.mjs
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GH_REPO}/releases/tags/updater")"
+          if [[ "${status}" == "404" ]]; then
+            gh release create updater \
+              --prerelease \
+              --latest=false \
+              --target "${GITHUB_SHA}" \
+              --title "Updater Manifests" \
+              --notes "Per-target updater manifests for EcoPaste."
+          elif [[ "${status}" != "200" ]]; then
+            echo "::error::Failed to query updater release (HTTP ${status})." >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          manifests=("${UPDATER_MANIFEST_DIR}"/*.json)
+          if (( ${#manifests[@]} == 0 )); then
+            echo "::error::No updater manifests generated." >&2
+            exit 1
+          fi
+          gh release upload updater "${manifests[@]}" --clobber
 
       - name: Clean superseded failed release drafts
         if: needs.release-metadata.outputs.prerelease == 'false'

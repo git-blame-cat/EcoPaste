@@ -1,5 +1,3 @@
-#[cfg(any(target_os = "android", test))]
-use std::collections::HashMap;
 #[cfg(target_os = "android")]
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -20,7 +18,7 @@ const UPDATE_PROGRESS_EVENT: &str = "update://progress";
 const UPDATE_STATUS_EVENT: &str = "update://status";
 const STABLE_ENDPOINT_ENV: &str = "ECOPASTE_UPDATE_ENDPOINT";
 const DEFAULT_STABLE_ENDPOINT: &str =
-    "https://github.com/git-blame-cat/EcoPaste/releases/latest/download/latest.json";
+    "https://github.com/git-blame-cat/EcoPaste/releases/download/updater/{{target}}-{{arch}}.json";
 const AUTO_CHECK_INITIAL_DELAY_SECONDS: u64 = 8;
 const AUTO_CHECK_SETTINGS_REFRESH_SECONDS: u64 = 60 * 60;
 const AUTO_CHECK_FAILURE_RETRY_SECONDS: u64 = 60 * 60;
@@ -59,15 +57,8 @@ struct AndroidUpdateManifest {
     version: String,
     notes: Option<String>,
     pub_date: Option<String>,
-    platforms: HashMap<String, AndroidUpdatePlatform>,
-}
-
-#[cfg(any(target_os = "android", test))]
-#[derive(serde::Deserialize)]
-struct AndroidUpdatePlatform {
-    #[serde(default)]
-    sha256: Option<String>,
     url: String,
+    sha256: String,
 }
 
 #[cfg(target_os = "android")]
@@ -224,21 +215,32 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
     }
 
     let settings = app.state::<SettingsStore>().snapshot();
+    let target = android_update_target();
     let endpoint = update_endpoints()?
         .into_iter()
         .next()
         .context("update endpoint is missing")?;
+    let endpoint = resolve_android_endpoint(&endpoint, target)?;
     let manifest = reqwest::Client::new()
         .get(endpoint)
         .header(reqwest::header::USER_AGENT, "EcoPaste Android updater")
         .send()
         .await
-        .context("failed to check for updates")?
+        .map_err(|err| {
+            log::warn!("Android update request failed: {err:#}");
+            AppError::Other(anyhow::anyhow!("{err}"))
+        })?
         .error_for_status()
-        .context("update server rejected the request")?
+        .map_err(|err| {
+            log::warn!("Android update server rejected request: {err:#}");
+            AppError::Other(anyhow::anyhow!("{err}"))
+        })?
         .json::<AndroidUpdateManifest>()
         .await
-        .context("failed to decode update manifest")?;
+        .map_err(|err| {
+            log::warn!("decode Android update manifest failed: {err:#}");
+            AppError::Other(anyhow::anyhow!("{err}"))
+        })?;
     let current_version = semver::Version::parse(&app.package_info().version.to_string())
         .context("current app version is invalid")?;
     let available_version =
@@ -251,15 +253,11 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
     let state = app.state::<UpdateState>();
 
     if available_version > current_version && !skipped {
-        let target = android_update_target();
-        let platform = manifest
-            .platforms
-            .get(target)
-            .with_context(|| format!("update manifest does not contain Android target {target}"))?;
-        let sha256 = platform
-            .sha256
-            .clone()
-            .with_context(|| format!("Android update target {target} has no SHA-256 digest"))?;
+        let sha256 = manifest.sha256.trim().to_owned();
+        anyhow::ensure!(
+            !sha256.is_empty(),
+            "Android update target {target} has no SHA-256 digest"
+        );
         let apk_path = app.path().app_cache_dir().ok().map(|cache_dir| {
             cache_dir.join(format!(
                 "{ANDROID_UPDATE_FILE_PREFIX}{}.apk",
@@ -274,7 +272,7 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
                 date: manifest.pub_date,
                 body: manifest.notes,
                 target: target.to_owned(),
-                download_url: platform.url.clone(),
+                download_url: manifest.url,
                 downloaded: apk_path.is_some(),
             },
             apk_path,
@@ -608,10 +606,10 @@ pub async fn check(app: &AppHandle, mode: CheckMode) -> Result<AppUpdateStatus> 
         .build()
         .context("failed to build updater")?;
 
-    let found = updater
-        .check()
-        .await
-        .context("failed to check for updates")?;
+    let found = updater.check().await.map_err(|err| {
+        log::warn!("desktop update check failed: {err:#}");
+        AppError::Other(anyhow::anyhow!("{err}"))
+    })?;
     let state = app.state::<UpdateState>();
 
     if let Some(update) = found {
@@ -787,6 +785,20 @@ fn parse_endpoint(endpoint: &str) -> Result<Url> {
     endpoint
         .parse::<Url>()
         .map_err(|err| AppError::Other(anyhow::anyhow!("update endpoint is invalid: {err}")))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn resolve_android_endpoint(endpoint: &Url, target: &str) -> Result<Url> {
+    let arch = target.strip_prefix("android-").unwrap_or(target);
+    let resolved = endpoint
+        .as_str()
+        .replace("%7B%7Btarget%7D%7D-%7B%7Barch%7D%7D", target)
+        .replace("{{target}}-{{arch}}", target)
+        .replace("%7B%7Btarget%7D%7D", "android")
+        .replace("{{target}}", "android")
+        .replace("%7B%7Barch%7D%7D", arch)
+        .replace("{{arch}}", arch);
+    parse_endpoint(&resolved)
 }
 
 fn should_auto_check(app: &AppHandle) -> bool {
@@ -998,35 +1010,34 @@ mod tests {
     }
 
     #[test]
-    fn android_manifest_accepts_desktop_platforms_without_sha256() {
+    fn android_endpoint_expands_target_template() {
+        let endpoint = parse_endpoint(DEFAULT_STABLE_ENDPOINT).unwrap();
+        let resolved = resolve_android_endpoint(&endpoint, "android-aarch64").unwrap();
+
+        assert_eq!(
+            resolved.as_str(),
+            "https://github.com/git-blame-cat/EcoPaste/releases/download/updater/android-aarch64.json"
+        );
+    }
+
+    #[test]
+    fn android_manifest_parses_flat_schema() {
         let manifest: AndroidUpdateManifest = serde_json::from_value(serde_json::json!({
             "version": "1.2.3",
             "notes": "test",
             "pub_date": "2026-10-25T00:00:00Z",
-            "platforms": {
-                "windows-x86_64": {
-                    "signature": "desktop-signature",
-                    "url": "https://example.com/EcoPaste.exe"
-                },
-                "android-aarch64": {
-                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    "url": "https://example.com/EcoPaste.apk"
-                }
-            }
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "url": "https://example.com/EcoPaste.apk"
         }))
         .unwrap();
 
         assert_eq!(manifest.version, "1.2.3");
         assert_eq!(manifest.notes.as_deref(), Some("test"));
         assert_eq!(manifest.pub_date.as_deref(), Some("2026-10-25T00:00:00Z"));
-        assert_eq!(manifest.platforms["windows-x86_64"].sha256, None);
         assert_eq!(
-            manifest.platforms["android-aarch64"].sha256.as_deref(),
-            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            manifest.sha256,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
-        assert_eq!(
-            manifest.platforms["android-aarch64"].url,
-            "https://example.com/EcoPaste.apk"
-        );
+        assert_eq!(manifest.url, "https://example.com/EcoPaste.apk");
     }
 }

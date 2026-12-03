@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { buildUpdaterManifest } from "./createUpdaterManifest.mjs";
+import {
+  buildUpdaterManifests,
+  extractReleaseNotesBody,
+} from "./createUpdaterManifest.mjs";
 
 const version = "1.2.3";
 const bundles = [
@@ -28,36 +31,47 @@ const signatures = Object.fromEntries(
   }),
 );
 
-test("builds one updater manifest for every supported target", () => {
+test("builds flat per-target updater manifests for every supported target", () => {
   const publishedAt = new Date("2026-10-20T12:00:00.000Z");
-  const manifest = buildUpdaterManifest(version, assets, signatures, {
+  const notes = extractReleaseNotesBody("# 1.2.3\n\n- 修复若干已知问题。\n");
+  const manifests = buildUpdaterManifests(version, assets, signatures, {
+    notes,
     publishedAt,
     releaseDownloadBaseUrl:
       "https://github.com/example/EcoPaste/releases/download/v1.2.3",
   });
 
-  assert.equal(manifest.version, version);
-  assert.equal(manifest.pub_date, publishedAt.toISOString());
-  assert.deepEqual(Object.keys(manifest.platforms), [
+  assert.deepEqual(Object.keys(manifests), [
     "darwin-aarch64",
-    "darwin-aarch64-app",
     "darwin-x86_64",
-    "darwin-x86_64-app",
     "windows-x86_64",
-    "windows-x86_64-nsis",
     "android-aarch64",
     "android-armv7",
     "android-i686",
     "android-x86_64",
   ]);
-  assert.equal(manifest.platforms["darwin-aarch64"].signature, "signature-1");
-  assert.equal(manifest.platforms["windows-x86_64"].url, assets[2].url);
-  assert.equal(
-    manifest.platforms["android-aarch64"].url,
-    "https://github.com/example/EcoPaste/releases/download/v1.2.3/EcoPaste_1.2.3_arm64.apk",
-  );
-  assert.equal(manifest.platforms["android-aarch64"].signature, "");
-  assert.equal(manifest.platforms["android-aarch64"].sha256, "a".repeat(64));
+  assert.deepEqual(manifests["darwin-aarch64"], {
+    notes: "- 修复若干已知问题。",
+    pub_date: publishedAt.toISOString(),
+    signature: "signature-1",
+    url: "https://github.com/example/EcoPaste/releases/download/v1.2.3/EcoPaste_1.2.3_aarch64.app.tar.gz",
+    version,
+  });
+  assert.deepEqual(manifests["windows-x86_64"], {
+    notes: "- 修复若干已知问题。",
+    pub_date: publishedAt.toISOString(),
+    signature: "signature-3",
+    url: "https://github.com/example/EcoPaste/releases/download/v1.2.3/EcoPaste_1.2.3_x64-setup.exe",
+    version,
+  });
+  assert.deepEqual(manifests["android-aarch64"], {
+    notes: "- 修复若干已知问题。",
+    pub_date: publishedAt.toISOString(),
+    sha256: "a".repeat(64),
+    url: "https://github.com/example/EcoPaste/releases/download/v1.2.3/EcoPaste_1.2.3_arm64.apk",
+    version,
+  });
+  assert.equal("signature" in manifests["android-aarch64"], false);
 });
 
 test("rejects incomplete required updater assets", () => {
@@ -66,7 +80,7 @@ test("rejects incomplete required updater assets", () => {
   );
   assert.throws(
     () =>
-      buildUpdaterManifest(version, assetsWithoutWindows, signatures, {
+      buildUpdaterManifests(version, assetsWithoutWindows, signatures, {
         releaseDownloadBaseUrl:
           "https://github.com/example/EcoPaste/releases/download/v1.2.3",
       }),
@@ -74,19 +88,44 @@ test("rejects incomplete required updater assets", () => {
   );
 });
 
-test("allows missing macOS updater assets", () => {
+test("omits missing optional macOS manifests without failing other targets", () => {
   const assetsWithoutMac = assets.filter(
-    (asset) => !asset.name.includes(".app.tar.gz"),
+    (asset) => !asset.name.includes("x64.app.tar.gz"),
   );
-  const manifest = buildUpdaterManifest(version, assetsWithoutMac, signatures, {
-    publishedAt: new Date("2026-10-20T12:00:00.000Z"),
-    releaseDownloadBaseUrl:
-      "https://github.com/example/EcoPaste/releases/download/v1.2.3",
-  });
-  assert.equal(manifest.platforms["darwin-aarch64"], undefined);
-  assert.equal(manifest.platforms["darwin-x86_64"], undefined);
-  assert.ok(manifest.platforms["windows-x86_64"]);
-  assert.ok(manifest.platforms["android-aarch64"]);
+  const manifests = buildUpdaterManifests(
+    version,
+    assetsWithoutMac,
+    signatures,
+    {
+      publishedAt: new Date("2026-10-20T12:00:00.000Z"),
+      releaseDownloadBaseUrl:
+        "https://github.com/example/EcoPaste/releases/download/v1.2.3",
+    },
+  );
+  assert.ok(manifests["darwin-aarch64"]);
+  assert.equal(manifests["darwin-x86_64"], undefined);
+  assert.ok(manifests["windows-x86_64"]);
+  assert.ok(manifests["android-aarch64"]);
+});
+
+test("builds only Android manifests for android-only releases", () => {
+  const manifests = buildUpdaterManifests(
+    version,
+    assets,
+    {},
+    {
+      androidOnly: true,
+      publishedAt: new Date("2026-10-20T12:00:00.000Z"),
+      releaseDownloadBaseUrl:
+        "https://github.com/example/EcoPaste/releases/download/v1.2.3",
+    },
+  );
+  assert.deepEqual(Object.keys(manifests), [
+    "android-aarch64",
+    "android-armv7",
+    "android-i686",
+    "android-x86_64",
+  ]);
 });
 
 test("rejects Android updater assets without a SHA-256 digest", () => {
@@ -98,7 +137,7 @@ test("rejects Android updater assets without a SHA-256 digest", () => {
 
   assert.throws(
     () =>
-      buildUpdaterManifest(version, assetsWithoutAndroidDigest, signatures, {
+      buildUpdaterManifests(version, assetsWithoutAndroidDigest, signatures, {
         releaseDownloadBaseUrl:
           "https://github.com/example/EcoPaste/releases/download/v1.2.3",
       }),
@@ -106,7 +145,7 @@ test("rejects Android updater assets without a SHA-256 digest", () => {
   );
 });
 
-test("builds desktop targets in parallel and publishes one updater manifest", async () => {
+test("builds desktop targets in parallel and publishes per-target updater manifests", async () => {
   const workflow = await readFile(
     new URL("../.github/workflows/release.yml", import.meta.url),
     "utf8",
@@ -127,6 +166,7 @@ test("builds desktop targets in parallel and publishes one updater manifest", as
   );
   assert.match(workflow, /uploadUpdaterJson: false/);
   assert.match(workflow, /GITHUB_SERVER_URL: \$\{\{ github\.server_url }}/);
+  assert.match(workflow, /gh release upload updater/);
   assert.equal(
     workflow.match(/node scripts\/createUpdaterManifest\.mjs/g)?.length,
     1,
