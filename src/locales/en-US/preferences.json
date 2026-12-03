@@ -49,6 +49,12 @@
       "plain": "Plain backup recognized."
     }
   },
+  "mobileGroups": {
+    "about": "About & Updates",
+    "general": "Features",
+    "syncAndData": "Sync & Data",
+    "system": "Device & System"
+  },
   "schema": {
     "captureKinds": {
       "files": "Files and Folders",
@@ -923,5 +929,6 @@
       "relay": "Relay",
       "unknown": "Unknown"
     }
-  }
+  },
+  "title": "Preferences"
 }

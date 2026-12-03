@@ -35,6 +35,7 @@ import {
   showWindow,
   syncNow,
 } from "@/commands";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
@@ -979,148 +980,323 @@ const SyncManagerControl: FC<SyncManagerControlProps> = (props) => {
         )}
       </Space>
 
-      <Modal
-        centered
-        footer={null}
-        onCancel={handlePairingCodeCancel}
-        open={pairingCodeOpen}
-        title={t("sync.pairingCodeTitle")}
-      >
-        <Typography.Paragraph>{t("sync.pairingCodeHint")}</Typography.Paragraph>
-        <div className="mb-3 flex justify-center overflow-auto rounded-3 bg-ant-container p-3">
-          <QRCodeSVG
-            className="h-auto w-96 max-w-full"
-            level="L"
-            marginSize={4}
-            size={384}
+      {isAndroid ? (
+        <>
+          <MobileSheet
+            onClose={handlePairingCodeCancel}
+            open={pairingCodeOpen}
             title={t("sync.pairingCodeTitle")}
-            value={pairingCode}
-          />
-        </div>
-        <Typography.Text className="text-xs" type="secondary">
-          {t("sync.pairingCodeFallback")}
-        </Typography.Text>
-        <Input.TextArea
-          autoSize={{ maxRows: 8, minRows: 4 }}
-          readOnly
-          value={pairingCode}
-        />
-      </Modal>
+          >
+            <div className="space-y-3">
+              <Typography.Paragraph className="!mb-0 text-ant-secondary text-sm">
+                {t("sync.pairingCodeHint")}
+              </Typography.Paragraph>
+              <div className="flex justify-center overflow-auto rounded-4 border border-ant-border-secondary bg-ant-fill-quaternary p-4">
+                <QRCodeSVG
+                  className="h-auto w-72 max-w-full rounded-2 bg-ant-light-solid p-2"
+                  level="L"
+                  marginSize={4}
+                  size={384}
+                  title={t("sync.pairingCodeTitle")}
+                  value={pairingCode}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Typography.Text className="text-xs" type="secondary">
+                  {t("sync.pairingCodeFallback")}
+                </Typography.Text>
+                <Input.TextArea
+                  autoSize={{ maxRows: 6, minRows: 3 }}
+                  readOnly
+                  value={pairingCode}
+                />
+              </div>
+            </div>
+          </MobileSheet>
 
-      <Modal
-        centered
-        footer={scannerOpen ? null : void 0}
-        okButtonProps={{ disabled: joinCode.trim().length === 0, loading }}
-        okText={t("sync.actions.join")}
-        onCancel={handleJoinCancel}
-        onOk={handleJoin}
-        open={joinOpen}
-        title={t(scannerOpen ? "sync.scanner.title" : "sync.joinTitle")}
-      >
-        <div className="flex flex-col gap-3">
-          <div className="rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary p-3">
-            <div className="flex items-center gap-2">
-              <div>
-                <div className="font-medium text-sm">
-                  {t("sync.nearby.title")}
+          <MobileSheet
+            footer={
+              scannerOpen ? (
+                void 0
+              ) : (
+                <div className="space-y-2">
+                  <Button
+                    block
+                    disabled={joinCode.trim().length === 0}
+                    loading={loading}
+                    onClick={handleJoin}
+                    shape="round"
+                    size="large"
+                    type="primary"
+                  >
+                    {t("sync.actions.join")}
+                  </Button>
                 </div>
-                <div className="text-ant-secondary text-xs">
-                  {t("sync.nearby.description")}
+              )
+            }
+            onClose={handleJoinCancel}
+            open={joinOpen}
+            title={t(scannerOpen ? "sync.scanner.title" : "sync.joinTitle")}
+          >
+            <div className="flex flex-col gap-3.5">
+              <div className="rounded-4 border border-ant-border-secondary bg-ant-fill-quaternary p-3.5">
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-sm">
+                      {t("sync.nearby.title")}
+                    </div>
+                    <div className="text-ant-secondary text-xs">
+                      {t("sync.nearby.description")}
+                    </div>
+                  </div>
+                  <Button
+                    className="ml-auto shrink-0"
+                    icon={<i className="i-lucide:refresh-cw size-4" />}
+                    loading={nearbyLoading}
+                    onClick={handleRefreshNearby}
+                    size="small"
+                    type="text"
+                  />
+                </div>
+                <div className="mt-3 flex flex-col gap-2">
+                  {nearbySpaces.length ? (
+                    nearbySpaces.map((space) => {
+                      return (
+                        <div
+                          className="rounded-3 bg-ant-container p-2.5"
+                          key={space.spaceId}
+                        >
+                          {space.devices.map((device) => {
+                            return (
+                              <NearbyDeviceSetting
+                                currentSpace={space.sameGroup}
+                                device={device}
+                                disabled={
+                                  status?.peers.some((peer) => {
+                                    return (
+                                      peer.endpointId === device.endpointId
+                                    );
+                                  }) || joinAttempt?.state === "pending"
+                                }
+                                key={device.endpointId}
+                                onRequest={requestNearbyJoin}
+                              />
+                            );
+                          })}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="py-2 text-center text-ant-secondary text-xs">
+                      {nearbyLoading
+                        ? t("sync.nearby.scanning")
+                        : t("sync.nearby.empty")}
+                    </div>
+                  )}
                 </div>
               </div>
-              <Button
-                className="ml-auto shrink-0"
-                icon={<i className="i-lucide:refresh-cw size-4" />}
-                loading={nearbyLoading}
-                onClick={handleRefreshNearby}
-                size="small"
-                type="text"
-              />
-            </div>
-            <div className="mt-3 flex flex-col gap-2">
-              {nearbySpaces.length ? (
-                nearbySpaces.map((space) => {
-                  return (
-                    <div
-                      className="rounded-2 bg-ant-container p-2"
-                      key={space.spaceId}
-                    >
-                      {space.devices.map((device) => {
-                        return (
-                          <NearbyDeviceSetting
-                            currentSpace={space.sameGroup}
-                            device={device}
-                            disabled={
-                              status?.peers.some((peer) => {
-                                return peer.endpointId === device.endpointId;
-                              }) || joinAttempt?.state === "pending"
-                            }
-                            key={device.endpointId}
-                            onRequest={requestNearbyJoin}
-                          />
-                        );
-                      })}
+
+              {joinAttempt ? (
+                <div className="rounded-4 border border-ant-border-secondary bg-ant-container p-3.5 text-center">
+                  <div className="text-ant-secondary text-xs">
+                    {t("sync.nearby.comparisonCodeHint", {
+                      device: joinAttempt.targetDeviceName,
+                    })}
+                  </div>
+                  <div className="mt-1 font-mono font-semibold text-2xl tracking-widest">
+                    {joinAttempt.comparisonCode}
+                  </div>
+                  <div className="mt-2 text-ant-secondary text-xs">
+                    {t(`sync.nearby.states.${joinAttempt.state}`)}
+                  </div>
+                  {joinAttempt.lastError ? (
+                    <div className="mt-1 text-ant-error text-xs">
+                      {joinAttempt.lastError}
                     </div>
-                  );
-                })
-              ) : (
-                <div className="py-2 text-center text-ant-secondary text-xs">
-                  {nearbyLoading
-                    ? t("sync.nearby.scanning")
-                    : t("sync.nearby.empty")}
+                  ) : null}
                 </div>
+              ) : null}
+
+              {scannerOpen ? (
+                <>
+                  <SyncQrScanner
+                    onDetected={handleScanDetected}
+                    ref={qrScannerRef}
+                  />
+                  <Button
+                    block
+                    onClick={handleUsePairingCode}
+                    shape="round"
+                    size="large"
+                  >
+                    {t("sync.actions.usePairingCode")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Input.TextArea
+                    autoSize={{ maxRows: 6, minRows: 3 }}
+                    onChange={handleJoinCodeChange}
+                    placeholder={t("sync.joinPlaceholder")}
+                    value={joinCode}
+                  />
+                  <Button
+                    block
+                    icon={<i className="i-lucide:scan-line size-4" />}
+                    onClick={handleOpenScanner}
+                    shape="round"
+                    size="large"
+                  >
+                    {t("sync.actions.scanQrCode")}
+                  </Button>
+                </>
               )}
             </div>
-          </div>
+          </MobileSheet>
+        </>
+      ) : (
+        <>
+          <Modal
+            centered
+            footer={null}
+            onCancel={handlePairingCodeCancel}
+            open={pairingCodeOpen}
+            title={t("sync.pairingCodeTitle")}
+          >
+            <Typography.Paragraph>
+              {t("sync.pairingCodeHint")}
+            </Typography.Paragraph>
+            <div className="mb-3 flex justify-center overflow-auto rounded-3 bg-ant-container p-3">
+              <QRCodeSVG
+                className="h-auto w-96 max-w-full"
+                level="L"
+                marginSize={4}
+                size={384}
+                title={t("sync.pairingCodeTitle")}
+                value={pairingCode}
+              />
+            </div>
+            <Typography.Text className="text-xs" type="secondary">
+              {t("sync.pairingCodeFallback")}
+            </Typography.Text>
+            <Input.TextArea
+              autoSize={{ maxRows: 8, minRows: 4 }}
+              readOnly
+              value={pairingCode}
+            />
+          </Modal>
 
-          {joinAttempt ? (
-            <div className="rounded-2 border border-ant-border-secondary p-3 text-center">
-              <div className="text-ant-secondary text-xs">
-                {t("sync.nearby.comparisonCodeHint", {
-                  device: joinAttempt.targetDeviceName,
-                })}
+          <Modal
+            centered
+            footer={scannerOpen ? null : void 0}
+            okButtonProps={{ disabled: joinCode.trim().length === 0, loading }}
+            okText={t("sync.actions.join")}
+            onCancel={handleJoinCancel}
+            onOk={handleJoin}
+            open={joinOpen}
+            title={t(scannerOpen ? "sync.scanner.title" : "sync.joinTitle")}
+          >
+            <div className="flex flex-col gap-3">
+              <div className="rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary p-3">
+                <div className="flex items-center gap-2">
+                  <div>
+                    <div className="font-medium text-sm">
+                      {t("sync.nearby.title")}
+                    </div>
+                    <div className="text-ant-secondary text-xs">
+                      {t("sync.nearby.description")}
+                    </div>
+                  </div>
+                  <Button
+                    className="ml-auto shrink-0"
+                    icon={<i className="i-lucide:refresh-cw size-4" />}
+                    loading={nearbyLoading}
+                    onClick={handleRefreshNearby}
+                    size="small"
+                    type="text"
+                  />
+                </div>
+                <div className="mt-3 flex flex-col gap-2">
+                  {nearbySpaces.length ? (
+                    nearbySpaces.map((space) => {
+                      return (
+                        <div
+                          className="rounded-2 bg-ant-container p-2"
+                          key={space.spaceId}
+                        >
+                          {space.devices.map((device) => {
+                            return (
+                              <NearbyDeviceSetting
+                                currentSpace={space.sameGroup}
+                                device={device}
+                                disabled={
+                                  status?.peers.some((peer) => {
+                                    return (
+                                      peer.endpointId === device.endpointId
+                                    );
+                                  }) || joinAttempt?.state === "pending"
+                                }
+                                key={device.endpointId}
+                                onRequest={requestNearbyJoin}
+                              />
+                            );
+                          })}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="py-2 text-center text-ant-secondary text-xs">
+                      {nearbyLoading
+                        ? t("sync.nearby.scanning")
+                        : t("sync.nearby.empty")}
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="mt-1 font-mono font-semibold text-2xl tracking-widest">
-                {joinAttempt.comparisonCode}
-              </div>
-              <div className="mt-2 text-ant-secondary text-xs">
-                {t(`sync.nearby.states.${joinAttempt.state}`)}
-              </div>
-              {joinAttempt.lastError ? (
-                <div className="mt-1 text-ant-error text-xs">
-                  {joinAttempt.lastError}
+
+              {joinAttempt ? (
+                <div className="rounded-2 border border-ant-border-secondary p-3 text-center">
+                  <div className="text-ant-secondary text-xs">
+                    {t("sync.nearby.comparisonCodeHint", {
+                      device: joinAttempt.targetDeviceName,
+                    })}
+                  </div>
+                  <div className="mt-1 font-mono font-semibold text-2xl tracking-widest">
+                    {joinAttempt.comparisonCode}
+                  </div>
+                  <div className="mt-2 text-ant-secondary text-xs">
+                    {t(`sync.nearby.states.${joinAttempt.state}`)}
+                  </div>
+                  {joinAttempt.lastError ? (
+                    <div className="mt-1 text-ant-error text-xs">
+                      {joinAttempt.lastError}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-            </div>
-          ) : null}
 
-          {scannerOpen ? (
-            <>
-              <SyncQrScanner
-                onDetected={handleScanDetected}
-                ref={qrScannerRef}
-              />
-              <Button block onClick={handleUsePairingCode}>
-                {t("sync.actions.usePairingCode")}
-              </Button>
-            </>
-          ) : (
-            <>
-              <Input.TextArea
-                autoSize={{ maxRows: 8, minRows: 4 }}
-                onChange={handleJoinCodeChange}
-                placeholder={t("sync.joinPlaceholder")}
-                value={joinCode}
-              />
-              {isAndroid ? (
-                <Button block onClick={handleOpenScanner}>
-                  {t("sync.actions.scanQrCode")}
-                </Button>
-              ) : null}
-            </>
-          )}
-        </div>
-      </Modal>
+              {scannerOpen ? (
+                <>
+                  <SyncQrScanner
+                    onDetected={handleScanDetected}
+                    ref={qrScannerRef}
+                  />
+                  <Button block onClick={handleUsePairingCode}>
+                    {t("sync.actions.usePairingCode")}
+                  </Button>
+                </>
+              ) : (
+                <Input.TextArea
+                  autoSize={{ maxRows: 8, minRows: 4 }}
+                  onChange={handleJoinCodeChange}
+                  placeholder={t("sync.joinPlaceholder")}
+                  value={joinCode}
+                />
+              )}
+            </div>
+          </Modal>
+        </>
+      )}
       {isAndroid ? (
         <>
           <CloudDevicesDrawer onClose={handleCloseDevices} open={devicesOpen} />

@@ -19,6 +19,7 @@ import {
   syncItemNow,
   type TransferTask,
 } from "@/commands";
+import MobileSheet from "@/components/MobileSheet";
 import Popover from "@/components/Popover";
 import Tooltip from "@/components/Tooltip";
 import { TAURI_EVENT } from "@/constants/events";
@@ -34,6 +35,7 @@ import { clipboardViewState } from "@/stores/clipboardView";
 import { isCurrentWindowDormant } from "@/stores/windowLifecycle";
 import type { ClipboardGroupRecord, ClipboardItem } from "@/types/clipboard";
 import { cn } from "@/utils/cn";
+import { isAndroid } from "@/utils/is";
 import { listClipboardGroupsShared } from "../dataRequests";
 import {
   isTransferActive,
@@ -903,6 +905,152 @@ const TransferCenter: FC<TransferCenterProps> = (props) => {
     </HeaderActionPopoverPanel>
   );
 
+  function handleOpenMobileSheet() {
+    handleOpenChange(true);
+  }
+
+  function handleCloseMobileSheet() {
+    handleOpenChange(false);
+  }
+
+  const triggerButton = (
+    <button
+      aria-label={t("transferCenter.title")}
+      className={cn(
+        "group relative flex cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-colors hover:bg-ant-fill-tertiary",
+        compact ? "size-8" : "size-7",
+      )}
+      onClick={isAndroid ? handleOpenMobileSheet : void 0}
+      type="button"
+    >
+      <i
+        className={cn(
+          "i-lucide:arrow-up-down size-3.75 transition-colors",
+          hasIndicatorActivity
+            ? "text-ant-info"
+            : "text-ant-tertiary group-hover:text-ant-text",
+        )}
+      />
+      {(activeCount > 0 || hasCatchupActivity) && (
+        <span className="absolute top-1 right-1 size-1.5 rounded-full bg-ant-info" />
+      )}
+    </button>
+  );
+
+  if (isAndroid) {
+    return (
+      <>
+        {triggerButton}
+
+        <MobileSheet
+          extra={
+            <Button
+              aria-label={t("transferCenter.clearFinished")}
+              disabled={finishedCount === 0}
+              icon={<i className="i-lucide:trash-2 size-4" />}
+              loading={clearing}
+              onClick={handleClearFinished}
+              shape="circle"
+              size="small"
+              type="text"
+            />
+          }
+          height="78dvh"
+          icon={
+            <span
+              className={cn(
+                "flex size-8 items-center justify-center rounded-2.5",
+                hasIndicatorActivity
+                  ? "bg-ant-info-bg text-ant-info"
+                  : "bg-ant-fill-quaternary text-ant-secondary",
+              )}
+            >
+              <i className="i-lucide:arrow-up-down size-4" />
+            </span>
+          }
+          onClose={handleCloseMobileSheet}
+          open={open}
+          scrollable={false}
+          subtitle={
+            activeCount > 0 || failedCount > 0 ? (
+              <span className="inline-flex items-center gap-1.5">
+                {activeCount > 0 ? (
+                  <span className="text-ant-info tabular-nums">
+                    {t("transferCenter.filter.active")} {activeCount}
+                  </span>
+                ) : null}
+                {failedCount > 0 ? (
+                  <span className="text-ant-error tabular-nums">
+                    {t("transferCenter.status.failed")} {failedCount}
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              void 0
+            )
+          }
+          title={t("transferCenter.title")}
+        >
+          <div className="flex min-h-0 flex-1 flex-col">
+            {hasCatchupActivity || sorted.length > 0 ? (
+              <div className="shrink-0 space-y-2.5 px-4 pt-3 pb-2">
+                {renderCatchupSection()}
+
+                {sorted.length > 0 ? (
+                  <div className="flex items-center gap-1 rounded-3 bg-ant-fill-tertiary p-1">
+                    {filterTabs.map((tab) => {
+                      const selected = filter === tab.key;
+                      return (
+                        <button
+                          aria-pressed={selected}
+                          className={cn(
+                            "flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-2 border-0 py-1.5 text-xs transition-colors",
+                            {
+                              "bg-ant-container font-medium text-ant-text shadow-xs":
+                                selected,
+                              "bg-transparent text-ant-secondary": !selected,
+                            },
+                          )}
+                          data-filter={tab.key}
+                          key={tab.key}
+                          onClick={handleSelectFilter}
+                          type="button"
+                        >
+                          <span>{tab.label}</span>
+                          <span className="tabular-nums opacity-75">
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="mobile-safe-area-bottom min-h-0 flex-1 px-4 pt-1 pb-3">
+              {filteredTasks.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-ant-secondary text-sm">
+                  <span className="flex size-12 items-center justify-center rounded-full bg-ant-fill-quaternary text-ant-tertiary">
+                    <i className="i-lucide:inbox size-6" />
+                  </span>
+                  <span>{emptyMessage}</span>
+                </div>
+              ) : (
+                <Virtuoso
+                  className="h-full"
+                  computeItemKey={getTransferTaskKey}
+                  data={filteredTasks}
+                  itemContent={renderTransferTask}
+                />
+              )}
+            </div>
+          </div>
+        </MobileSheet>
+      </>
+    );
+  }
+
   return (
     <Popover
       content={content}
@@ -911,26 +1059,7 @@ const TransferCenter: FC<TransferCenterProps> = (props) => {
       placement="bottomRight"
       trigger="click"
     >
-      <button
-        aria-label={t("transferCenter.title")}
-        className={cn(
-          "group relative flex cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-colors hover:bg-ant-fill-tertiary",
-          compact ? "size-8" : "size-7",
-        )}
-        type="button"
-      >
-        <i
-          className={cn(
-            "i-lucide:arrow-up-down size-3.75 transition-colors",
-            hasIndicatorActivity
-              ? "text-ant-info"
-              : "text-ant-tertiary group-hover:text-ant-text",
-          )}
-        />
-        {(activeCount > 0 || hasCatchupActivity) && (
-          <span className="absolute top-1 right-1 size-1.5 rounded-full bg-ant-info" />
-        )}
-      </button>
+      {triggerButton}
     </Popover>
   );
 };

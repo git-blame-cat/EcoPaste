@@ -70,6 +70,9 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
   const visual = resolveSettingVisual(setting.id);
   const mobile = isAndroid || isMobile();
   const wideControl = setting.control.type === "syncManager";
+  const inlineMobileControl =
+    setting.control.type === "switch" || setting.control.type === "status";
+  const stackedLayout = mobile ? !inlineMobileControl : wideControl;
   const highlightOpacity = shouldReduceMotion
     ? 0.08
     : [0, 0.1, 0.055, 0.085, 0.045, 0.07, 0.025, 0];
@@ -90,11 +93,9 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
       }}
       className={cn(
         "group relative flex overflow-hidden border-ant-split border-b transition-colors last:border-b-0 hover:bg-ant-fill-quaternary motion-reduce:transition-none",
-        mobile
-          ? "flex-col items-stretch gap-0 px-3"
-          : wideControl
-            ? "flex-col items-stretch gap-0 px-4"
-            : "items-center gap-5 px-4",
+        stackedLayout
+          ? cn("flex-col items-stretch gap-0", mobile ? "px-3.5" : "px-4")
+          : cn("items-center", mobile ? "gap-3 px-3.5" : "gap-5 px-4"),
         {
           "pl-6": childSetting && mobile,
           "pl-12": childSetting && !mobile,
@@ -133,7 +134,11 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
       <div
         className={cn(
           "relative flex min-w-0 items-start",
-          mobile || wideControl ? "w-full gap-3" : "flex-1 gap-5",
+          stackedLayout
+            ? "w-full gap-3"
+            : mobile
+              ? "flex-1 gap-3"
+              : "flex-1 gap-5",
         )}
       >
         <span
@@ -176,12 +181,14 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
 
       <div
         className={cn(
-          "relative flex justify-end opacity-90 transition-opacity group-hover:opacity-100 motion-reduce:transition-none",
+          "relative flex opacity-90 transition-opacity group-hover:opacity-100 motion-reduce:transition-none",
           mobile
-            ? "mt-2 w-full pl-10"
+            ? stackedLayout
+              ? "mt-2.5 w-full justify-end"
+              : "shrink-0 justify-end"
             : wideControl
-              ? "mt-3 w-full pl-10"
-              : "shrink-0",
+              ? "mt-3 w-full justify-end pl-10"
+              : "shrink-0 justify-end",
         )}
       >
         <PreferenceSettingControl

@@ -1,8 +1,10 @@
 import type { TreeDataNode, TreeProps } from "antd";
-import { Tree } from "antd";
+import { Button, Tree } from "antd";
 import type { FC, Key, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
+import { isAndroid } from "@/utils/is";
 
 interface SortableTreeModalProps {
   cancelText: string;
@@ -101,6 +103,68 @@ const SortableTreeModal: FC<SortableTreeModalProps> = (props) => {
     }
   };
 
+  const treeBody = (
+    <>
+      {extra}
+
+      <Tree
+        allowDrop={allowTreeReorderDrop}
+        blockNode
+        checkable={checkable}
+        checkedKeys={checkedKeys}
+        classNames={{
+          item: "group py-1 b b-ant-border-secondary rounded-md",
+          itemSwitcher: "hidden",
+        }}
+        draggable
+        onCheck={handleCheck}
+        onDrop={handleDrop}
+        selectable={false}
+        treeData={treeData}
+      />
+    </>
+  );
+
+  if (isAndroid) {
+    return (
+      <MobileSheet
+        footer={
+          <div className="space-y-2">
+            {footerExtra ? (
+              <div className="flex justify-end">{footerExtra}</div>
+            ) : null}
+            <div className="grid grid-cols-2 gap-2.5">
+              <Button
+                block
+                disabled={saving}
+                onClick={onCancel}
+                shape="round"
+                size="large"
+              >
+                {cancelText}
+              </Button>
+              <Button
+                block
+                loading={saving}
+                onClick={saveChanges}
+                shape="round"
+                size="large"
+                type="primary"
+              >
+                {okText}
+              </Button>
+            </div>
+          </div>
+        }
+        onClose={onCancel}
+        open={open}
+        title={title}
+      >
+        {treeBody}
+      </MobileSheet>
+    );
+  }
+
   return (
     <Modal
       cancelText={cancelText}
@@ -120,23 +184,7 @@ const SortableTreeModal: FC<SortableTreeModalProps> = (props) => {
       open={open}
       title={title}
     >
-      {extra}
-
-      <Tree
-        allowDrop={allowTreeReorderDrop}
-        blockNode
-        checkable={checkable}
-        checkedKeys={checkedKeys}
-        classNames={{
-          item: "group py-1 b b-ant-border-secondary rounded-md",
-          itemSwitcher: "hidden",
-        }}
-        draggable
-        onCheck={handleCheck}
-        onDrop={handleDrop}
-        selectable={false}
-        treeData={treeData}
-      />
+      {treeBody}
     </Modal>
   );
 };

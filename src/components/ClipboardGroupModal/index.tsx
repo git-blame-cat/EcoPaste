@@ -1,5 +1,5 @@
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { Form, type GetRef, Input } from "antd";
+import { Button, Form, type GetRef, Input } from "antd";
 import type { FC, MouseEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import {
   setClipboardWindowAutoHideSuspended,
 } from "@/commands";
 import CustomIconButton from "@/components/CustomIconButton";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
 import type {
   ClipboardGroupIcon as ClipboardGroupIconValue,
@@ -15,6 +16,7 @@ import type {
   ClipboardGroupRecord,
 } from "@/types/clipboard";
 import { cn } from "@/utils/cn";
+import { isAndroid } from "@/utils/is";
 import ClipboardGroupIcon from "../ClipboardGroupIcon";
 
 export const DEFAULT_GROUP_ICON = "i-lets-icons:folder";
@@ -211,6 +213,167 @@ const ClipboardGroupModal: FC<ClipboardGroupModalProps> = (props) => {
     mode === "create" ? t("clipboard:groups.add") : t("clipboard:groups.edit");
   const customIconSelected = isCustomSvgIcon(icon);
 
+  const formContent = (
+    <Form<ClipboardGroupFormValues>
+      form={form}
+      initialValues={buildInitialValues(group)}
+      layout="vertical"
+    >
+      {/* 顶部实时预览胶囊 */}
+      <div className="my-2 flex select-none items-center justify-center rounded-2xl bg-neutral-100/80 p-3.5 dark:bg-white/5">
+        <div className="flex items-center gap-2 rounded-full bg-white px-4 py-1.5 font-medium text-[13px] text-neutral-800 shadow-xs dark:bg-[#2A2A2A] dark:text-neutral-100">
+          <span
+            className="size-2.5 shrink-0 rounded-full transition-colors"
+            style={{ backgroundColor: color }}
+          />
+          <ClipboardGroupIcon
+            className="size-4 shrink-0 text-current"
+            icon={icon}
+          />
+          <span className="max-w-[180px] truncate">{name || "画板名称"}</span>
+        </div>
+      </div>
+
+      <Form.Item
+        label={t("clipboard:groups.name")}
+        name="name"
+        rules={[{ required: true, whitespace: true }]}
+      >
+        <Input
+          maxLength={32}
+          placeholder={t("clipboard:groups.namePlaceholder")}
+          ref={nameInputRef}
+        />
+      </Form.Item>
+
+      <Form.Item hidden name="color">
+        <Input />
+      </Form.Item>
+
+      <Form.Item hidden name="icon">
+        <Input />
+      </Form.Item>
+
+      {/* 颜色选择 */}
+      <Form.Item label="标识颜色">
+        <div className="flex flex-wrap items-center gap-2.5 py-1">
+          {PRESET_GROUP_COLORS.map((presetColor) => {
+            const selected = color === presetColor;
+            return (
+              <button
+                aria-label={presetColor}
+                className={cn(
+                  "relative flex size-7 cursor-pointer items-center justify-center rounded-full shadow-2xs transition-transform hover:scale-110",
+                  selected && "scale-105 ring-2 ring-[#007AFF] ring-offset-2",
+                )}
+                key={presetColor}
+                onClick={() => handleColorClick(presetColor)}
+                style={{ backgroundColor: presetColor }}
+                type="button"
+              >
+                {selected && (
+                  <i className="i-lucide:check size-3.5 stroke-[2.5] text-white" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </Form.Item>
+
+      {/* 图标选择 */}
+      <Form.Item label={t("clipboard:groups.icon")}>
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-6 gap-2">
+            {PRESET_GROUP_ICONS.map((presetIcon) => {
+              const selected = icon === presetIcon;
+
+              return (
+                <button
+                  className={cn(
+                    "flex size-9 cursor-pointer items-center justify-center rounded-2 border border-ant-border bg-ant-container transition-colors",
+                    {
+                      "border-ant-primary bg-ant-primary": selected,
+                      "hover:bg-ant-fill-tertiary": !selected,
+                    },
+                  )}
+                  data-icon={presetIcon}
+                  key={presetIcon}
+                  onClick={handlePresetIconClick}
+                  type="button"
+                >
+                  <ClipboardGroupIcon icon={presetIcon} selected={selected} />
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex gap-2">
+            <CustomIconButton
+              className="flex-1"
+              icon={
+                <ClipboardGroupIcon icon={icon} selected={customIconSelected} />
+              }
+              onClick={importSvg}
+            >
+              {t(
+                customIconSelected
+                  ? "clipboard:groups.customIcon"
+                  : "clipboard:groups.useCustomIcon",
+              )}
+            </CustomIconButton>
+
+            {customIconSelected ? (
+              <CustomIconButton
+                icon={
+                  <i aria-hidden="true" className="i-lucide:trash-2 text-sm!" />
+                }
+                onClick={removeCustomIcon}
+                title={t("clipboard:groups.removeIcon")}
+              />
+            ) : null}
+          </div>
+        </div>
+      </Form.Item>
+    </Form>
+  );
+
+  if (isAndroid) {
+    return (
+      <MobileSheet
+        afterOpenChange={handleAfterOpenChange}
+        footer={
+          <div className="grid grid-cols-2 gap-2.5">
+            <Button
+              block
+              disabled={submitting}
+              onClick={onCancel}
+              shape="round"
+              size="large"
+            >
+              {t("common:actions.cancel")}
+            </Button>
+            <Button
+              block
+              loading={submitting}
+              onClick={handleSubmit}
+              shape="round"
+              size="large"
+              type="primary"
+            >
+              {t("common:actions.save")}
+            </Button>
+          </div>
+        }
+        maskClosable={false}
+        onClose={onCancel}
+        open={open}
+        title={title}
+      >
+        {formContent}
+      </MobileSheet>
+    );
+  }
+
   return (
     <Modal
       afterOpenChange={handleAfterOpenChange}
@@ -223,133 +386,7 @@ const ClipboardGroupModal: FC<ClipboardGroupModalProps> = (props) => {
       open={open}
       title={title}
     >
-      <Form<ClipboardGroupFormValues>
-        form={form}
-        initialValues={buildInitialValues(group)}
-        layout="vertical"
-      >
-        {/* 顶部实时预览胶囊 */}
-        <div className="my-2 flex select-none items-center justify-center rounded-2xl bg-neutral-100/80 p-3.5 dark:bg-white/5">
-          <div className="flex items-center gap-2 rounded-full bg-white px-4 py-1.5 font-medium text-[13px] text-neutral-800 shadow-xs dark:bg-[#2A2A2A] dark:text-neutral-100">
-            <span
-              className="size-2.5 shrink-0 rounded-full transition-colors"
-              style={{ backgroundColor: color }}
-            />
-            <ClipboardGroupIcon
-              className="size-4 shrink-0 text-current"
-              icon={icon}
-            />
-            <span className="max-w-[180px] truncate">{name || "画板名称"}</span>
-          </div>
-        </div>
-
-        <Form.Item
-          label={t("clipboard:groups.name")}
-          name="name"
-          rules={[{ required: true, whitespace: true }]}
-        >
-          <Input
-            maxLength={32}
-            placeholder={t("clipboard:groups.namePlaceholder")}
-            ref={nameInputRef}
-          />
-        </Form.Item>
-
-        <Form.Item hidden name="color">
-          <Input />
-        </Form.Item>
-
-        <Form.Item hidden name="icon">
-          <Input />
-        </Form.Item>
-
-        {/* 颜色选择 */}
-        <Form.Item label="标识颜色">
-          <div className="flex items-center gap-2.5 py-1">
-            {PRESET_GROUP_COLORS.map((presetColor) => {
-              const selected = color === presetColor;
-              return (
-                <button
-                  aria-label={presetColor}
-                  className={cn(
-                    "relative flex size-7 cursor-pointer items-center justify-center rounded-full shadow-2xs transition-transform hover:scale-110",
-                    selected && "scale-105 ring-2 ring-[#007AFF] ring-offset-2",
-                  )}
-                  key={presetColor}
-                  onClick={() => handleColorClick(presetColor)}
-                  style={{ backgroundColor: presetColor }}
-                  type="button"
-                >
-                  {selected && (
-                    <i className="i-lucide:check size-3.5 stroke-[2.5] text-white" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </Form.Item>
-
-        {/* 图标选择 */}
-        <Form.Item label={t("clipboard:groups.icon")}>
-          <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-6 gap-2">
-              {PRESET_GROUP_ICONS.map((presetIcon) => {
-                const selected = icon === presetIcon;
-
-                return (
-                  <button
-                    className={cn(
-                      "flex size-9 cursor-pointer items-center justify-center rounded-2 border border-ant-border bg-ant-container transition-colors",
-                      {
-                        "border-ant-primary bg-ant-primary": selected,
-                        "hover:bg-ant-fill-tertiary": !selected,
-                      },
-                    )}
-                    data-icon={presetIcon}
-                    key={presetIcon}
-                    onClick={handlePresetIconClick}
-                    type="button"
-                  >
-                    <ClipboardGroupIcon icon={presetIcon} selected={selected} />
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex gap-2">
-              <CustomIconButton
-                className="flex-1"
-                icon={
-                  <ClipboardGroupIcon
-                    icon={icon}
-                    selected={customIconSelected}
-                  />
-                }
-                onClick={importSvg}
-              >
-                {t(
-                  customIconSelected
-                    ? "clipboard:groups.customIcon"
-                    : "clipboard:groups.useCustomIcon",
-                )}
-              </CustomIconButton>
-
-              {customIconSelected ? (
-                <CustomIconButton
-                  icon={
-                    <i
-                      aria-hidden="true"
-                      className="i-lucide:trash-2 text-sm!"
-                    />
-                  }
-                  onClick={removeCustomIcon}
-                  title={t("clipboard:groups.removeIcon")}
-                />
-              ) : null}
-            </div>
-          </div>
-        </Form.Item>
-      </Form>
+      {formContent}
     </Modal>
   );
 };

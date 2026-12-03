@@ -14,7 +14,8 @@ import {
   type SyncStatus,
   showWindow,
 } from "@/commands";
-import Drawer from "@/components/Drawer";
+import { MobilePageDrawer } from "@/components/MobilePageShell";
+import MobileSheet from "@/components/MobileSheet";
 import Popover from "@/components/Popover";
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
@@ -32,7 +33,10 @@ import { CloudNetworkDetailsContent } from "./CloudNetworkDetailsPanel";
 import CloudRecordsDrawer from "./CloudRecordsDrawer";
 import HeaderActionPopoverPanel from "./HeaderActionPopoverPanel";
 import { LanNetworkDetailsContent } from "./LanNetworkDetailsPanel";
-import { channelTextClassName } from "./SyncChannelVisual";
+import {
+  channelBadgeClassName,
+  channelTextClassName,
+} from "./SyncChannelVisual";
 import SyncCloudDetails from "./SyncCloudDetails";
 import SyncLanDetails from "./SyncLanDetails";
 import { createSyncStatusRefresh } from "./SyncStatusIcons.logic";
@@ -62,9 +66,19 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
   const [recordsOpen, setRecordsOpen] = useState(false);
   const [androidSecondary, setAndroidSecondary] =
     useState<AndroidSecondaryTarget>(null);
+  const lastAndroidSecondaryRef = useRef<"cloud-details" | "lan-details">(
+    "lan-details",
+  );
+  if (androidSecondary !== null) {
+    lastAndroidSecondaryRef.current = androidSecondary;
+  }
   const [detailsTarget, setDetailsTarget] = useState<"lan" | "cloud" | null>(
     null,
   );
+  const lastDetailsTargetRef = useRef<"lan" | "cloud">("lan");
+  if (detailsTarget !== null) {
+    lastDetailsTargetRef.current = detailsTarget;
+  }
   const [reconnectingKey, setReconnectingKey] = useState<string | null>(null);
   const [cloudDirectoryState, setCloudDirectoryState] =
     useState<CloudDirectoryState>({
@@ -410,6 +424,10 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
     />
   );
 
+  const renderedDetailsTarget = detailsTarget ?? lastDetailsTargetRef.current;
+  const renderedAndroidSecondary =
+    androidSecondary ?? lastAndroidSecondaryRef.current;
+
   return (
     <>
       <div className="flex shrink-0 items-center gap-1">
@@ -491,11 +509,10 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
 
       {isAndroid ? (
         <>
-          <Drawer
-            destroyOnHidden
+          <MobileSheet
             extra={
               <div className="flex items-center gap-0.5">
-                {detailsTarget === "lan" ? (
+                {renderedDetailsTarget === "lan" ? (
                   <>
                     <Button
                       aria-label={t("syncStatus.lan.reconnectAll")}
@@ -539,25 +556,90 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
                 />
               </div>
             }
+            icon={
+              <span
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-2.5",
+                  channelBadgeClassName(
+                    renderedDetailsTarget === "lan" ? lanState : cloudState,
+                  ),
+                )}
+              >
+                <i
+                  className={cn(
+                    "size-4",
+                    renderedDetailsTarget === "lan"
+                      ? lanState === "disabled"
+                        ? "i-lucide:wifi-off"
+                        : "i-lucide:wifi"
+                      : cloudState === "disabled"
+                        ? "i-lucide:cloud-off"
+                        : "i-lucide:cloud",
+                  )}
+                />
+              </span>
+            }
             onClose={handleCloseDetails}
             open={detailsTarget !== null}
-            placement="bottom"
+            subtitle={
+              renderedDetailsTarget === "lan"
+                ? t(`syncStatus.lan.${lanState}`)
+                : t(`syncStatus.cloud.${cloudState}`)
+            }
             title={
-              detailsTarget === "lan"
+              renderedDetailsTarget === "lan"
                 ? t("syncStatus.lan.title")
                 : t("syncStatus.cloud.title")
             }
           >
-            {detailsTarget === "lan" ? lanDetails : cloudDetails}
-          </Drawer>
+            <div className="space-y-3">
+              <div className="flex items-center gap-1 rounded-3 bg-ant-fill-tertiary p-1">
+                <button
+                  aria-pressed={renderedDetailsTarget === "lan"}
+                  className={cn(
+                    "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2 border-0 py-1.5 text-xs transition-colors",
+                    {
+                      "bg-ant-container font-medium text-ant-text shadow-xs":
+                        renderedDetailsTarget === "lan",
+                      "bg-transparent text-ant-secondary":
+                        renderedDetailsTarget !== "lan",
+                    },
+                  )}
+                  onClick={handleOpenLanDetails}
+                  type="button"
+                >
+                  <i className="i-lucide:wifi size-3.5" />
+                  <span>{t("syncStatus.lan.title")}</span>
+                </button>
+                <button
+                  aria-pressed={renderedDetailsTarget === "cloud"}
+                  className={cn(
+                    "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2 border-0 py-1.5 text-xs transition-colors",
+                    {
+                      "bg-ant-container font-medium text-ant-text shadow-xs":
+                        renderedDetailsTarget === "cloud",
+                      "bg-transparent text-ant-secondary":
+                        renderedDetailsTarget !== "cloud",
+                    },
+                  )}
+                  onClick={handleOpenCloudDetails}
+                  type="button"
+                >
+                  <i className="i-lucide:cloud size-3.5" />
+                  <span>{t("syncStatus.cloud.title")}</span>
+                </button>
+              </div>
+
+              {renderedDetailsTarget === "lan" ? lanDetails : cloudDetails}
+            </div>
+          </MobileSheet>
 
           <CloudDevicesDrawer onClose={handleCloseDevices} open={devicesOpen} />
           <CloudRecordsDrawer onClose={handleCloseRecords} open={recordsOpen} />
 
-          <Drawer
-            destroyOnHidden
+          <MobilePageDrawer
             extra={
-              androidSecondary === "lan-details" ? (
+              renderedAndroidSecondary === "lan-details" ? (
                 <Button
                   aria-label={t("syncStatus.lan.reconnectAll")}
                   disabled={
@@ -587,15 +669,13 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
             }
             onClose={handleCloseAndroidSecondary}
             open={androidSecondary !== null}
-            placement="right"
-            size="large"
             title={
-              androidSecondary === "lan-details"
+              renderedAndroidSecondary === "lan-details"
                 ? t("syncStatus.lan.detailsTitle")
                 : t("syncStatus.actions.moreInfo")
             }
           >
-            {androidSecondary === "lan-details" ? (
+            {renderedAndroidSecondary === "lan-details" ? (
               <LanNetworkDetailsContent
                 onOpenSettings={handleOpenSettings}
                 onReconnect={handleReconnect}
@@ -608,7 +688,7 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
                 status={status}
               />
             )}
-          </Drawer>
+          </MobilePageDrawer>
         </>
       ) : null}
     </>

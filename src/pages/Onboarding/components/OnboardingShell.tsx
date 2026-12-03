@@ -36,10 +36,14 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
 
   return (
     <main
-      className={cn("h-screen overflow-hidden text-ant-text", {
-        "bg-ant-container": !isMac,
-        "bg-transparent": isMac,
-      })}
+      className={cn(
+        "overflow-hidden text-ant-text",
+        isAndroid ? "h-dvh" : "h-screen",
+        {
+          "bg-ant-container": !isMac,
+          "bg-transparent": isMac,
+        },
+      )}
     >
       <section
         className={cn(

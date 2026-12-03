@@ -65,8 +65,8 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
       <motion.section
         animate={{ opacity: 1 }}
         className={cn(
-          "relative flex min-h-0 flex-1 scroll-mt-5 flex-col rounded-2 border border-ant-border-secondary bg-ant-container",
-          mobile ? "p-3" : "p-4",
+          "relative flex min-h-0 flex-1 scroll-mt-5 flex-col border border-ant-border-secondary bg-ant-container",
+          mobile ? "h-84 rounded-4 p-3" : "rounded-2 p-4",
         )}
         id={section.id}
         initial={{ opacity: 0 }}
@@ -87,7 +87,10 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
   return (
     <motion.section
       animate={{ opacity: 1 }}
-      className="relative scroll-mt-5 overflow-hidden rounded-2 border border-ant-border-secondary bg-ant-container"
+      className={cn(
+        "relative scroll-mt-5 overflow-hidden border border-ant-border-secondary bg-ant-container",
+        mobile ? "rounded-4" : "rounded-2",
+      )}
       id={section.id}
       initial={{ opacity: 0 }}
       transition={{
@@ -98,7 +101,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
       <div
         className={cn(
           "relative flex items-center justify-between gap-4 border-ant-split border-b bg-ant-container",
-          mobile ? "px-3 py-3" : "px-4 py-3.5",
+          mobile ? "px-3.5 py-3" : "px-4 py-3.5",
         )}
       >
         <div className="flex min-w-0 items-center gap-3">

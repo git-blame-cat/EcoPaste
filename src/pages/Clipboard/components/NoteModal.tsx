@@ -1,10 +1,12 @@
-import { type GetRef, Input } from "antd";
+import { Button, type GetRef, Input } from "antd";
 import type { ChangeEvent, FC } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { updateClipboardItemNote } from "@/commands";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
 import type { ClipboardItem } from "@/types/clipboard";
+import { isAndroid } from "@/utils/is";
 
 interface NoteModalProps {
   /**
@@ -77,6 +79,53 @@ const NoteModal: FC<NoteModalProps> = (props) => {
     });
   };
 
+  const editor = (
+    <Input.TextArea
+      autoSize={{ maxRows: 6, minRows: 3 }}
+      maxLength={256}
+      onChange={handleChange}
+      placeholder={t("clipboard:note.placeholder")}
+      ref={textAreaRef}
+      value={value}
+    />
+  );
+
+  if (isAndroid) {
+    return (
+      <MobileSheet
+        afterOpenChange={handleAfterOpenChange}
+        footer={
+          <div className="grid grid-cols-2 gap-2.5">
+            <Button
+              block
+              disabled={saving}
+              onClick={onClose}
+              shape="round"
+              size="large"
+            >
+              {t("common:actions.cancel")}
+            </Button>
+            <Button
+              block
+              loading={saving}
+              onClick={handleSave}
+              shape="round"
+              size="large"
+              type="primary"
+            >
+              {t("common:actions.save")}
+            </Button>
+          </div>
+        }
+        onClose={onClose}
+        open={!!item}
+        title={t("clipboard:note.title")}
+      >
+        {editor}
+      </MobileSheet>
+    );
+  }
+
   return (
     <Modal
       afterOpenChange={handleAfterOpenChange}
@@ -88,14 +137,7 @@ const NoteModal: FC<NoteModalProps> = (props) => {
       open={!!item}
       title={t("clipboard:note.title")}
     >
-      <Input.TextArea
-        autoSize={{ maxRows: 6, minRows: 3 }}
-        maxLength={256}
-        onChange={handleChange}
-        placeholder={t("clipboard:note.placeholder")}
-        ref={textAreaRef}
-        value={value}
-      />
+      {editor}
     </Modal>
   );
 };

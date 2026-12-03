@@ -1,5 +1,5 @@
 import { save } from "@tauri-apps/plugin-dialog";
-import { Alert, Checkbox, Form, Input, Segmented } from "antd";
+import { Alert, Button, Checkbox, Form, Input, Segmented } from "antd";
 import type { FC } from "react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +8,9 @@ import {
   type ExportHistoryBackupResult,
   exportHistoryBackup,
 } from "@/commands";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
+import { isAndroid } from "@/utils/is";
 import { log } from "@/utils/log";
 
 const BACKUP_EXTENSION = "ecopastebak";
@@ -161,6 +163,154 @@ const BackupExportModal: FC<BackupExportModalProps> = (props) => {
     }
   };
 
+  const formContent = (
+    <Form<BackupExportForm>
+      form={form}
+      initialValues={{ mode: "encrypted" }}
+      layout="vertical"
+    >
+      <Form.Item name="mode">
+        <Segmented
+          block
+          options={[
+            {
+              label: t("preferences:backup.export.modeEncrypted"),
+              value: "encrypted",
+            },
+            {
+              label: t("preferences:backup.export.modePlain"),
+              value: "plain",
+            },
+          ]}
+        />
+      </Form.Item>
+
+      {isEncryptedMode ? (
+        <>
+          <Alert
+            className="mb-4"
+            showIcon
+            title={t("preferences:backup.export.encryptedHint")}
+            type="info"
+          />
+          <Form.Item
+            label={t("preferences:backup.export.password")}
+            name="password"
+            rules={[
+              {
+                message: t("preferences:backup.export.passwordMin"),
+                min: 8,
+              },
+              {
+                message: t("preferences:backup.export.passwordRequired"),
+                required: true,
+              },
+            ]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item
+            dependencies={["password"]}
+            label={t("preferences:backup.export.confirmPassword")}
+            name="confirmPassword"
+            rules={[
+              {
+                message: t("preferences:backup.export.confirmRequired"),
+                required: true,
+              },
+              ({ getFieldValue }) => {
+                return {
+                  validator(_, value) {
+                    if (!value || getFieldValue("password") === value) {
+                      return Promise.resolve();
+                    }
+
+                    return Promise.reject(
+                      new Error(
+                        t("preferences:backup.export.passwordMismatch"),
+                      ),
+                    );
+                  },
+                };
+              },
+            ]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+        </>
+      ) : (
+        <>
+          <Alert
+            className="mb-4"
+            description={t("preferences:backup.export.plainWarning")}
+            showIcon
+            title={t("preferences:backup.export.plainWarningTitle")}
+            type="warning"
+          />
+          <Form.Item
+            className="mt-3 mb-0"
+            name="plainConfirmed"
+            rules={[
+              {
+                validator(_, value) {
+                  if (value === true) {
+                    return Promise.resolve();
+                  }
+
+                  return Promise.reject(
+                    new Error(
+                      t("preferences:backup.export.plainConfirmRequired"),
+                    ),
+                  );
+                },
+              },
+            ]}
+            valuePropName="checked"
+          >
+            <Checkbox disabled={!plainReadCompleted}>
+              {t("preferences:backup.export.plainConfirm")}
+            </Checkbox>
+          </Form.Item>
+        </>
+      )}
+    </Form>
+  );
+
+  if (isAndroid) {
+    return (
+      <MobileSheet
+        footer={
+          <div className="space-y-2">
+            <Button
+              block
+              disabled={submitDisabled}
+              loading={loading}
+              onClick={exportBackup}
+              shape="round"
+              size="large"
+              type="primary"
+            >
+              {okText}
+            </Button>
+            <Button
+              block
+              disabled={loading}
+              onClick={resetAndCancel}
+              shape="round"
+            >
+              {t("common:actions.cancel")}
+            </Button>
+          </div>
+        }
+        onClose={resetAndCancel}
+        open={open}
+        title={t("preferences:backup.export.title")}
+      >
+        {formContent}
+      </MobileSheet>
+    );
+  }
+
   return (
     <Modal
       cancelText={t("common:actions.cancel")}
@@ -173,116 +323,7 @@ const BackupExportModal: FC<BackupExportModalProps> = (props) => {
       open={open}
       title={t("preferences:backup.export.title")}
     >
-      <Form<BackupExportForm>
-        form={form}
-        initialValues={{ mode: "encrypted" }}
-        layout="vertical"
-      >
-        <Form.Item name="mode">
-          <Segmented
-            block
-            options={[
-              {
-                label: t("preferences:backup.export.modeEncrypted"),
-                value: "encrypted",
-              },
-              {
-                label: t("preferences:backup.export.modePlain"),
-                value: "plain",
-              },
-            ]}
-          />
-        </Form.Item>
-
-        {isEncryptedMode ? (
-          <>
-            <Alert
-              className="mb-4"
-              showIcon
-              title={t("preferences:backup.export.encryptedHint")}
-              type="info"
-            />
-            <Form.Item
-              label={t("preferences:backup.export.password")}
-              name="password"
-              rules={[
-                {
-                  message: t("preferences:backup.export.passwordMin"),
-                  min: 8,
-                },
-                {
-                  message: t("preferences:backup.export.passwordRequired"),
-                  required: true,
-                },
-              ]}
-            >
-              <Input.Password autoComplete="new-password" />
-            </Form.Item>
-            <Form.Item
-              dependencies={["password"]}
-              label={t("preferences:backup.export.confirmPassword")}
-              name="confirmPassword"
-              rules={[
-                {
-                  message: t("preferences:backup.export.confirmRequired"),
-                  required: true,
-                },
-                ({ getFieldValue }) => {
-                  return {
-                    validator(_, value) {
-                      if (!value || getFieldValue("password") === value) {
-                        return Promise.resolve();
-                      }
-
-                      return Promise.reject(
-                        new Error(
-                          t("preferences:backup.export.passwordMismatch"),
-                        ),
-                      );
-                    },
-                  };
-                },
-              ]}
-            >
-              <Input.Password autoComplete="new-password" />
-            </Form.Item>
-          </>
-        ) : (
-          <>
-            <Alert
-              className="mb-4"
-              description={t("preferences:backup.export.plainWarning")}
-              showIcon
-              title={t("preferences:backup.export.plainWarningTitle")}
-              type="warning"
-            />
-            <Form.Item
-              className="mt-3 mb-0"
-              name="plainConfirmed"
-              rules={[
-                {
-                  validator(_, value) {
-                    if (value === true) {
-                      return Promise.resolve();
-                    }
-
-                    return Promise.reject(
-                      new Error(
-                        t("preferences:backup.export.plainConfirmRequired"),
-                      ),
-                    );
-                  },
-                },
-              ]}
-              valuePropName="checked"
-            >
-              <Checkbox disabled={!plainReadCompleted}>
-                {t("preferences:backup.export.plainConfirm")}
-              </Checkbox>
-            </Form.Item>
-          </>
-        )}
-      </Form>
+      {formContent}
     </Modal>
   );
 };

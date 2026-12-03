@@ -1,4 +1,4 @@
-import { Alert, Checkbox, Form, Input, Radio } from "antd";
+import { Alert, Button, Checkbox, Form, Input, Radio } from "antd";
 import type { FC } from "react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +8,9 @@ import {
   type ImportHistoryBackupResult,
   importHistoryBackup,
 } from "@/commands";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
+import { isAndroid } from "@/utils/is";
 import { log } from "@/utils/log";
 
 const OVERWRITE_READ_SECONDS = 3;
@@ -149,6 +151,129 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
     }
   };
 
+  const formContent = (
+    <Form<BackupImportForm>
+      form={form}
+      initialValues={{
+        overwriteConfirmed: false,
+        password: "",
+        strategy: "merge",
+      }}
+      layout="vertical"
+    >
+      <div className="mb-4 rounded-3 border border-ant-border-secondary bg-ant-fill-quaternary px-3.5 py-2.5">
+        <div className="font-semibold text-sm">
+          {backupName || t("preferences:backup.import.fileFallback")}
+        </div>
+        <div className="text-ant-secondary text-xs">
+          {isEncryptedBackup
+            ? t("preferences:backup.import.typeEncrypted")
+            : t("preferences:backup.import.typePlain")}
+        </div>
+      </div>
+
+      {isEncryptedBackup ? (
+        <Form.Item
+          label={t("preferences:backup.import.password")}
+          name="password"
+          rules={[
+            {
+              message: t("preferences:backup.import.passwordRequired"),
+              required: true,
+            },
+          ]}
+        >
+          <Input.Password autoComplete="current-password" />
+        </Form.Item>
+      ) : null}
+
+      <Form.Item
+        label={t("preferences:backup.import.strategy")}
+        name="strategy"
+      >
+        <Radio.Group>
+          <Radio value="merge">
+            {t("preferences:backup.import.strategyMerge")}
+          </Radio>
+          <Radio value="overwrite">
+            {t("preferences:backup.import.strategyOverwrite")}
+          </Radio>
+        </Radio.Group>
+      </Form.Item>
+
+      {isOverwriteStrategy ? (
+        <>
+          <Alert
+            className="mb-4"
+            description={t("preferences:backup.import.overwriteWarning")}
+            showIcon
+            type="warning"
+          />
+          <Form.Item
+            className="mt-3 mb-0"
+            name="overwriteConfirmed"
+            rules={[
+              {
+                validator(_, value) {
+                  if (value === true) {
+                    return Promise.resolve();
+                  }
+
+                  return Promise.reject(
+                    new Error(
+                      t("preferences:backup.import.overwriteConfirmRequired"),
+                    ),
+                  );
+                },
+              },
+            ]}
+            valuePropName="checked"
+          >
+            <Checkbox disabled={!overwriteReadCompleted}>
+              {t("preferences:backup.import.overwriteConfirm")}
+            </Checkbox>
+          </Form.Item>
+        </>
+      ) : null}
+    </Form>
+  );
+
+  if (isAndroid) {
+    return (
+      <MobileSheet
+        footer={
+          <div className="space-y-2">
+            <Button
+              block
+              danger={isOverwriteStrategy}
+              disabled={submitDisabled}
+              loading={loading}
+              onClick={importBackup}
+              shape="round"
+              size="large"
+              type="primary"
+            >
+              {okText}
+            </Button>
+            <Button
+              block
+              disabled={loading}
+              onClick={resetAndCancel}
+              shape="round"
+            >
+              {t("common:actions.cancel")}
+            </Button>
+          </div>
+        }
+        onClose={resetAndCancel}
+        open={open}
+        title={t("preferences:backup.import.title")}
+      >
+        {formContent}
+      </MobileSheet>
+    );
+  }
+
   return (
     <Modal
       cancelText={t("common:actions.cancel")}
@@ -164,90 +289,7 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
       open={open}
       title={t("preferences:backup.import.title")}
     >
-      <Form<BackupImportForm>
-        form={form}
-        initialValues={{
-          overwriteConfirmed: false,
-          password: "",
-          strategy: "merge",
-        }}
-        layout="vertical"
-      >
-        <div className="mb-4 rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary px-3 py-2.5">
-          <div className="font-semibold text-sm">
-            {backupName || t("preferences:backup.import.fileFallback")}
-          </div>
-          <div className="text-ant-secondary text-xs">
-            {isEncryptedBackup
-              ? t("preferences:backup.import.typeEncrypted")
-              : t("preferences:backup.import.typePlain")}
-          </div>
-        </div>
-
-        {isEncryptedBackup ? (
-          <Form.Item
-            label={t("preferences:backup.import.password")}
-            name="password"
-            rules={[
-              {
-                message: t("preferences:backup.import.passwordRequired"),
-                required: true,
-              },
-            ]}
-          >
-            <Input.Password autoComplete="current-password" />
-          </Form.Item>
-        ) : null}
-
-        <Form.Item
-          label={t("preferences:backup.import.strategy")}
-          name="strategy"
-        >
-          <Radio.Group>
-            <Radio value="merge">
-              {t("preferences:backup.import.strategyMerge")}
-            </Radio>
-            <Radio value="overwrite">
-              {t("preferences:backup.import.strategyOverwrite")}
-            </Radio>
-          </Radio.Group>
-        </Form.Item>
-
-        {isOverwriteStrategy ? (
-          <>
-            <Alert
-              className="mb-4"
-              description={t("preferences:backup.import.overwriteWarning")}
-              showIcon
-              type="warning"
-            />
-            <Form.Item
-              className="mt-3 mb-0"
-              name="overwriteConfirmed"
-              rules={[
-                {
-                  validator(_, value) {
-                    if (value === true) {
-                      return Promise.resolve();
-                    }
-
-                    return Promise.reject(
-                      new Error(
-                        t("preferences:backup.import.overwriteConfirmRequired"),
-                      ),
-                    );
-                  },
-                },
-              ]}
-              valuePropName="checked"
-            >
-              <Checkbox disabled={!overwriteReadCompleted}>
-                {t("preferences:backup.import.overwriteConfirm")}
-              </Checkbox>
-            </Form.Item>
-          </>
-        ) : null}
-      </Form>
+      {formContent}
     </Modal>
   );
 };

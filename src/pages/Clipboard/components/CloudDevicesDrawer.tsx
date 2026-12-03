@@ -2,6 +2,7 @@ import { Button } from "antd";
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import Drawer from "@/components/Drawer";
+import { MobilePageDrawer } from "@/components/MobilePageShell";
 import Tooltip from "@/components/Tooltip";
 import { isAndroid } from "@/utils/is";
 import { CloudDevicesContent, useCloudDevicesData } from "./CloudDevicesPanel";
@@ -31,6 +32,38 @@ const CloudDevicesDrawer: FC<CloudDevicesDrawerProps> = (props) => {
     void load();
   }
 
+  const summaryText = t("syncStatus.devices.summary", {
+    online: onlineCount,
+    total: devices.length,
+  });
+
+  if (isAndroid) {
+    return (
+      <MobilePageDrawer
+        afterOpenChange={handleOpenChange}
+        extra={
+          <Button
+            aria-label={t("syncStatus.devices.refresh")}
+            icon={<i className="i-lucide:refresh-cw size-4" />}
+            loading={loading}
+            onClick={handleRefresh}
+            type="text"
+          />
+        }
+        onClose={onClose}
+        open={open}
+        subtitle={summaryText}
+        title={t("syncStatus.devices.title")}
+      >
+        <CloudDevicesContent
+          devices={devices}
+          hubStatus={hubStatus}
+          loading={loading}
+        />
+      </MobilePageDrawer>
+    );
+  }
+
   return (
     <Drawer
       afterOpenChange={handleOpenChange}
@@ -49,16 +82,13 @@ const CloudDevicesDrawer: FC<CloudDevicesDrawerProps> = (props) => {
       onClose={onClose}
       open={open}
       placement="right"
-      size={isAndroid ? "large" : "default"}
+      size="default"
       title={
         <div className="flex items-center gap-2">
           <i className="i-lucide:monitor-smartphone size-4 text-ant-info" />
           <span>{t("syncStatus.devices.title")}</span>
           <span className="font-normal text-ant-secondary text-xs">
-            {t("syncStatus.devices.summary", {
-              online: onlineCount,
-              total: devices.length,
-            })}
+            {summaryText}
           </span>
         </div>
       }

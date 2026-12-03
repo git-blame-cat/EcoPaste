@@ -5,6 +5,12 @@ name: Release CI
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      android_only:
+        description: Only build and publish Android APK targets
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -18,6 +24,7 @@ jobs:
     name: Prepare Release
     runs-on: ubuntu-latest
     outputs:
+      android_only: ${{ steps.release.outputs.android_only }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       release_id: ${{ steps.release.outputs.release_id }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -54,10 +61,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          INPUT_ANDROID_ONLY: ${{ inputs.android_only || 'false' }}
         run: |
           set -euo pipefail
 
           target_sha="${GITHUB_SHA}"
+          commit_message="$(git log -1 --pretty=%B "${target_sha}")"
+          android_only="false"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_ANDROID_ONLY}" == "true" ]]; then
+            android_only="true"
+          elif [[ "${commit_message}" == *"[android-only]"* ]]; then
+            android_only="true"
+          fi
           version="$(node -p "require('./package.json').version")"
           notes_file="docs/releases/${version}.md"
           previous_version="$(git show "${target_sha}^:package.json" 2>/dev/null | node -e "let input=''; process.stdin.on('data', chunk => input += chunk); process.stdin.on('end', () => console.log(JSON.parse(input).version));" || true)"
@@ -131,6 +146,7 @@ jobs:
 
           release_id="$(gh release view "${tag_name}" --json databaseId --jq .databaseId)"
           {
+            echo "android_only=${android_only}"
             echo "prerelease=${prerelease}"
             echo "release_id=${release_id}"
             echo "tag_name=${tag_name}"
@@ -140,6 +156,7 @@ jobs:
   build-windows:
     name: Build Windows x64
     needs: release-metadata
+    if: needs.release-metadata.outputs.android_only != 'true'
     runs-on: windows-latest
     permissions:
       actions: read
@@ -206,6 +223,7 @@ jobs:
   build-macos:
     name: Build ${{ matrix.label }}
     needs: release-metadata
+    if: needs.release-metadata.outputs.android_only != 'true'
     continue-on-error: true
     runs-on: ${{ matrix.os }}
     permissions:
@@ -437,7 +455,7 @@ jobs:
       - build-windows
       - build-macos
       - build-android
-    if: ${{ always() && needs.release-metadata.result == 'success' && needs.build-windows.result == 'success' && needs.build-android.result == 'success' }}
+    if: ${{ always() && needs.release-metadata.result == 'success' && needs.build-android.result == 'success' && (needs.release-metadata.outputs.android_only == 'true' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -451,6 +469,7 @@ jobs:
       - name: Create updater manifest
         shell: bash
         env:
+          ANDROID_ONLY: ${{ needs.release-metadata.outputs.android_only }}
           GITHUB_API_URL: ${{ github.api_url }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}

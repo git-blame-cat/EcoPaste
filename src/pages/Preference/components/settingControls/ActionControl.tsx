@@ -27,6 +27,7 @@ import {
   type WindowLifecycleSnapshot,
 } from "@/commands";
 import CustomIconButton from "@/components/CustomIconButton";
+import MobileSheet from "@/components/MobileSheet";
 import Modal from "@/components/Modal";
 import Tooltip from "@/components/Tooltip";
 import { GITHUB_URL } from "@/constants/urls";
@@ -478,16 +479,28 @@ const ActionControl: FC<ActionControlProps> = (props) => {
       ) : null}
 
       {setting.id === WINDOW_LIFECYCLE_SETTING_ID ? (
-        <Modal
-          footer={null}
-          onCancel={closeLifecycleModal}
-          open={lifecycleModalOpen}
-          title={t(
-            "preferences:schema.settings.diagnostics.windowLifecycle.modalTitle",
-          )}
-        >
-          <WindowLifecycleSnapshotTable rows={lifecycleSnapshot} />
-        </Modal>
+        isAndroid ? (
+          <MobileSheet
+            onClose={closeLifecycleModal}
+            open={lifecycleModalOpen}
+            title={t(
+              "preferences:schema.settings.diagnostics.windowLifecycle.modalTitle",
+            )}
+          >
+            <WindowLifecycleSnapshotTable rows={lifecycleSnapshot} />
+          </MobileSheet>
+        ) : (
+          <Modal
+            footer={null}
+            onCancel={closeLifecycleModal}
+            open={lifecycleModalOpen}
+            title={t(
+              "preferences:schema.settings.diagnostics.windowLifecycle.modalTitle",
+            )}
+          >
+            <WindowLifecycleSnapshotTable rows={lifecycleSnapshot} />
+          </Modal>
+        )
       ) : null}
     </>
   );

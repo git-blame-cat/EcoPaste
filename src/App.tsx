@@ -35,6 +35,10 @@ import { recordStartupTiming } from "./utils/startupTiming";
 const ANTD_DRAWER_CONFIG = isAndroid
   ? ({
       classNames: ({ props }) => {
+        if (props.rootClassName?.includes("mobile-managed-drawer")) {
+          return {};
+        }
+
         const placement = props.placement ?? "right";
         const reachesTop = placement !== "bottom";
         const reachesBottom = placement !== "top";

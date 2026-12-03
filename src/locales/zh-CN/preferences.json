@@ -49,6 +49,12 @@
       "plain": "已识别明文备份。"
     }
   },
+  "mobileGroups": {
+    "about": "关于与更新",
+    "general": "功能设置",
+    "syncAndData": "同步与数据",
+    "system": "设备与系统"
+  },
   "schema": {
     "captureKinds": {
       "files": "文件和文件夹",
@@ -923,5 +929,6 @@
       "relay": "中继",
       "unknown": "未知"
     }
-  }
+  },
+  "title": "偏好设置"
 }

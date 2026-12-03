@@ -22,13 +22,15 @@ import { TAURI_EVENT } from "@/constants/events";
 import { useAndroidBack } from "@/hooks/useAndroidBack";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowReady } from "@/hooks/useWindowReady";
+import { router } from "@/router";
 import { settingsState } from "@/stores/settings";
 import { preloadSourceApps, reloadSourceApps } from "@/stores/sourceApps";
 import type { Settings } from "@/types/settings";
 import { cn } from "@/utils/cn";
-import { isMobile } from "@/utils/is";
+import { isAndroid, isMobile } from "@/utils/is";
 import { log } from "@/utils/log";
 import BackupImportModal from "./components/BackupImportModal";
+import MobilePreferenceView from "./components/MobilePreferenceView";
 import PreferenceHeader from "./components/PreferenceHeader";
 import PreferenceSection from "./components/PreferenceSection";
 import PreferenceSidebar from "./components/PreferenceSidebar";
@@ -77,8 +79,11 @@ const Preference: FC = () => {
   const reduceMotion = shouldReduceMotion === true;
   const mobile = isMobile();
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const mobileContentRef = useRef<HTMLElement | null>(null);
   const [activeTabId, setActiveTabId] = useState<PreferenceTabId>("record");
   const [activeSectionId, setActiveSectionId] = useState("capture");
+  const [mobileDetailTabId, setMobileDetailTabId] =
+    useState<PreferenceTabId | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightTarget, setHighlightTarget] =
     useState<PreferenceHighlightTarget | null>(null);
@@ -110,7 +115,9 @@ const Preference: FC = () => {
     activeTab.sections.find((section) => {
       return section.id === activeSectionId;
     }) ?? activeTab.sections[0];
-  const isSourceSection = activeSection?.id === "source";
+  const isSourceSection = isAndroid
+    ? mobileDetailTabId === "record"
+    : activeSection?.id === "source";
 
   const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(event.target.value);
@@ -129,7 +136,20 @@ const Preference: FC = () => {
 
     setActiveTabId(nextTabId);
     setActiveSectionId(nextSectionId);
-    resetContentScroll(contentRef.current);
+    if (isAndroid) {
+      setMobileDetailTabId(nextTabId);
+    }
+    resetContentScroll(
+      isAndroid ? mobileContentRef.current : contentRef.current,
+    );
+  };
+
+  const handleMobileBackToHome = () => {
+    setMobileDetailTabId(null);
+  };
+
+  const handleExitMobilePreference = () => {
+    void router.navigate(-1);
   };
 
   const handleSectionSelect = (sectionId: string) => {
@@ -140,6 +160,9 @@ const Preference: FC = () => {
   const handlePickSearchResult = (result: PreferenceSearchResult) => {
     setActiveTabId(result.tab.id);
     setActiveSectionId(result.section.id);
+    if (isAndroid) {
+      setMobileDetailTabId(result.tab.id);
+    }
     setSearchQuery("");
     highlightSetting(result.setting.id);
   };
@@ -153,6 +176,9 @@ const Preference: FC = () => {
 
     setActiveTabId(target.tab.id);
     setActiveSectionId(target.section.id);
+    if (isAndroid) {
+      setMobileDetailTabId(target.tab.id);
+    }
     setSearchQuery("");
     setHighlightTarget((currentTarget) => {
       return {
@@ -182,6 +208,9 @@ const Preference: FC = () => {
   const highlightBackupImport = () => {
     setActiveTabId("data");
     setActiveSectionId("backup");
+    if (isAndroid) {
+      setMobileDetailTabId("data");
+    }
     setHighlightTarget((currentTarget) => {
       return {
         settingId: "backup.importHistory",
@@ -334,7 +363,7 @@ const Preference: FC = () => {
     const scrollTimer = window.setTimeout(
       () => {
         scrollHighlightedSetting(
-          contentRef.current,
+          isAndroid ? mobileContentRef.current : contentRef.current,
           highlightTarget.settingId,
           reduceMotion,
         );
@@ -368,6 +397,41 @@ const Preference: FC = () => {
   }, [isSourceSection]);
 
   if (!activeTab) return null;
+
+  if (isAndroid) {
+    return (
+      <>
+        <MobilePreferenceView
+          activeTab={activeTab}
+          appVersion={appMetadata.version}
+          contentRef={mobileContentRef}
+          detailTabId={mobileDetailTabId}
+          highlightTarget={highlightTarget}
+          onActionComplete={handleActionComplete}
+          onBackToHome={handleMobileBackToHome}
+          onExitPreference={handleExitMobilePreference}
+          onOpenTab={handleTabSelect}
+          onPickSearchResult={handlePickSearchResult}
+          onSearchChange={handleSearchChange}
+          onSettingChange={handleSettingChange}
+          searchQuery={searchQuery}
+          searchResults={searchResults}
+          settings={settings}
+          shouldReduceMotion={reduceMotion}
+          storageLocation={storageLocation}
+          storageState={storageState}
+          usedBytes={usedBytes}
+        />
+
+        <BackupImportModal
+          onCancel={closeBackupImportModal}
+          onImported={handleBackupImported}
+          open={backupImportTarget !== null}
+          target={backupImportTarget}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="h-screen overflow-hidden bg-ant-layout text-ant-text">

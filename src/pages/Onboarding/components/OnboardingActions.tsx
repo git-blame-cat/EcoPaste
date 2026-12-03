@@ -72,22 +72,34 @@ const OnboardingActions: FC<OnboardingActionsProps> = (props) => {
   return (
     <footer
       className={cn(
-        "absolute inset-x-0 bottom-0 z-10 flex h-16 items-center justify-between border-ant-border-secondary border-t bg-ant-bg-layout/95 px-4 backdrop-blur-md sm:h-18 sm:px-10",
-        isAndroid && "android-safe-onboarding-footer",
+        "absolute inset-x-0 bottom-0 z-10 flex h-16 items-center justify-between border-ant-border-secondary border-t px-4 backdrop-blur-md sm:h-18 sm:px-10",
+        isAndroid
+          ? "android-safe-onboarding-footer bg-ant-container/95"
+          : "bg-ant-bg-layout/95",
       )}
     >
       <div>
         {showBack && (
-          <Button disabled={busy} onClick={handleBackClick} size="middle">
+          <Button
+            disabled={busy}
+            onClick={handleBackClick}
+            shape={isAndroid ? "round" : "default"}
+            size={isAndroid ? "large" : "middle"}
+          >
             {backText}
           </Button>
         )}
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex items-center gap-2.5 sm:gap-3">
         {extra}
         {onExtra && (
-          <Button disabled={busy} onClick={handleExtraClick} size="middle">
+          <Button
+            disabled={busy}
+            onClick={handleExtraClick}
+            shape={isAndroid ? "round" : "default"}
+            size={isAndroid ? "large" : "middle"}
+          >
             {extraText}
           </Button>
         )}
@@ -95,7 +107,8 @@ const OnboardingActions: FC<OnboardingActionsProps> = (props) => {
           disabled={nextDisabled}
           loading={busy}
           onClick={handleNextClick}
-          size="middle"
+          shape={isAndroid ? "round" : "default"}
+          size={isAndroid ? "large" : "middle"}
           type="primary"
         >
           {nextText}

@@ -12,6 +12,7 @@ import {
   requestAndroidPermission,
   setAndroidMode,
 } from "@/commands/android";
+import { MobilePageDrawer } from "@/components/MobilePageShell";
 import Modal from "@/components/Modal";
 import {
   androidState,
@@ -215,7 +216,7 @@ export const AndroidPermissionsModal: FC<AndroidPermissionsModalProps> = (
   const basicModeActive = status.modeSelected && status.mode === "basic";
   const busy = activeAction !== null;
   const permissionCardClass = cn(
-    "flex rounded-xl border border-ant-border-secondary bg-ant-container p-3 shadow-xs",
+    "flex rounded-4 border border-ant-border-secondary bg-ant-container p-3.5",
     mobile
       ? "flex-col items-stretch gap-2"
       : "items-center justify-between gap-3",
@@ -230,38 +231,326 @@ export const AndroidPermissionsModal: FC<AndroidPermissionsModalProps> = (
       <span>{t("androidPermissions.title")}</span>
     </div>
   );
+  const handleRefresh = () => {
+    void fetchStatus();
+  };
+
+  const handleEnableBasicMode = () => {
+    void handleSelectMode("basic");
+  };
+
+  const handleEnableFullMode = () => {
+    void handleSelectMode("full");
+  };
+
+  const handleAuthorizeRootClick = () => {
+    void handleAuthorizeRoot();
+  };
+
+  const handleRequestOverlay = () => {
+    void handleRequest("overlay");
+  };
+
+  const handleRequestStorage = () => {
+    void handleRequest("storage");
+  };
+
+  const handleRequestBattery = () => {
+    void handleRequest("battery");
+  };
+
+  const handleRequestNotification = () => {
+    void handleRequest("notification");
+  };
+
   const modalFooter = (
     <div
       className={cn(
-        "flex gap-2",
+        "flex gap-2.5",
         mobile ? "flex-col items-stretch" : "items-center justify-end",
       )}
     >
-      <Button
-        block={mobile}
-        disabled={busy || basicModeActive}
-        loading={activeAction === "basic"}
-        onClick={() => void handleSelectMode("basic")}
-      >
-        {basicModeActive
-          ? t("androidPermissions.actions.basicActive")
-          : t("androidPermissions.actions.useBasic")}
-      </Button>
-      <Button
-        block={mobile}
-        disabled={
-          busy || !rootAuthorized || !status.overlayGranted || fullModeReady
-        }
-        loading={activeAction === "full"}
-        onClick={() => void handleSelectMode("full")}
-        type="primary"
-      >
-        {fullModeReady
-          ? t("androidPermissions.actions.fullActive")
-          : t("androidPermissions.actions.enableFull")}
-      </Button>
+      {mobile ? (
+        <>
+          <Button
+            block
+            disabled={
+              busy || !rootAuthorized || !status.overlayGranted || fullModeReady
+            }
+            loading={activeAction === "full"}
+            onClick={handleEnableFullMode}
+            shape="round"
+            size="large"
+            type="primary"
+          >
+            {fullModeReady
+              ? t("androidPermissions.actions.fullActive")
+              : t("androidPermissions.actions.enableFull")}
+          </Button>
+          <Button
+            block
+            disabled={busy || basicModeActive}
+            loading={activeAction === "basic"}
+            onClick={handleEnableBasicMode}
+            shape="round"
+          >
+            {basicModeActive
+              ? t("androidPermissions.actions.basicActive")
+              : t("androidPermissions.actions.useBasic")}
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button
+            disabled={busy || basicModeActive}
+            loading={activeAction === "basic"}
+            onClick={handleEnableBasicMode}
+          >
+            {basicModeActive
+              ? t("androidPermissions.actions.basicActive")
+              : t("androidPermissions.actions.useBasic")}
+          </Button>
+          <Button
+            disabled={
+              busy || !rootAuthorized || !status.overlayGranted || fullModeReady
+            }
+            loading={activeAction === "full"}
+            onClick={handleEnableFullMode}
+            type="primary"
+          >
+            {fullModeReady
+              ? t("androidPermissions.actions.fullActive")
+              : t("androidPermissions.actions.enableFull")}
+          </Button>
+        </>
+      )}
     </div>
   );
+
+  const permissionsBody = (
+    <div
+      className={cn(
+        "flex select-none flex-col text-xs",
+        mobile ? "gap-4" : "gap-4 pt-2",
+      )}
+    >
+      <p className="m-0 text-ant-secondary text-sm leading-relaxed">
+        {t("androidPermissions.description")}
+      </p>
+
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <ModeCard
+          description={t("androidPermissions.modes.full.description")}
+          icon="i-lucide:zap"
+          selected={status.modeSelected && status.mode === "full"}
+          title={t("androidPermissions.modes.full.title")}
+        />
+        <ModeCard
+          description={t("androidPermissions.modes.basic.description")}
+          icon="i-lucide:panel-top"
+          selected={status.modeSelected && status.mode === "basic"}
+          title={t("androidPermissions.modes.basic.title")}
+        />
+      </div>
+
+      <section className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-ant-secondary text-xs uppercase tracking-wide">
+            {t("androidPermissions.sections.required")}
+          </span>
+          {!isAndroid ? (
+            <Button onClick={handleRefresh} size="small" type="text">
+              {t("androidPermissions.actions.refresh")}
+            </Button>
+          ) : null}
+        </div>
+
+        <div className={permissionCardClass}>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-1.5 font-medium text-ant-text text-sm">
+              <span>{t("androidPermissions.permissions.root.title")}</span>
+              <Tag color={rootAuthorized ? "success" : "warning"}>
+                {t(`androidPermissions.rootStatus.${status.rootStatus}`)}
+              </Tag>
+            </div>
+            <span className="text-ant-secondary text-xs leading-relaxed">
+              {t("androidPermissions.permissions.root.description")}
+            </span>
+          </div>
+          <Button
+            className={permissionActionClass}
+            disabled={rootAuthorized || busy}
+            loading={activeAction === "root"}
+            onClick={handleAuthorizeRootClick}
+            shape={mobile ? "round" : "default"}
+            size="small"
+            type={rootAuthorized ? "default" : "primary"}
+          >
+            {rootAuthorized
+              ? t("androidPermissions.actions.ready")
+              : t("androidPermissions.actions.authorizeRoot")}
+          </Button>
+        </div>
+
+        <div className={permissionCardClass}>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-1.5 font-medium text-ant-text text-sm">
+              <span>{t("androidPermissions.permissions.overlay.title")}</span>
+              <Tag color={status.overlayGranted ? "success" : "warning"}>
+                {status.overlayGranted
+                  ? t("androidPermissions.status.enabled")
+                  : t("androidPermissions.status.pending")}
+              </Tag>
+            </div>
+            <span className="text-ant-secondary text-xs leading-relaxed">
+              {t("androidPermissions.permissions.overlay.description")}
+            </span>
+          </div>
+          <Button
+            className={permissionActionClass}
+            disabled={status.overlayGranted || busy}
+            onClick={handleRequestOverlay}
+            shape={mobile ? "round" : "default"}
+            size="small"
+            type={status.overlayGranted ? "default" : "primary"}
+          >
+            {status.overlayGranted
+              ? t("androidPermissions.actions.ready")
+              : t("androidPermissions.actions.openSettings")}
+          </Button>
+        </div>
+      </section>
+
+      {status.modeSelected ? (
+        <section className="rounded-4 border border-ant-border-secondary bg-ant-container p-3.5">
+          <div className="mb-2 font-semibold text-ant-secondary text-xs uppercase tracking-wide">
+            {t("androidPermissions.sections.runtime")}
+          </div>
+          {status.mode === "full" ? (
+            <>
+              <RuntimeRow
+                label={t("androidPermissions.runtime.capture")}
+                running={status.clipboardMonitorRunning}
+                t={t}
+              />
+              <RuntimeRow
+                label={t("androidPermissions.runtime.gesture")}
+                running={status.gestureMonitorRunning}
+                t={t}
+              />
+            </>
+          ) : (
+            <RuntimeRow
+              label={t("androidPermissions.runtime.foregroundCapture")}
+              running={status.foregroundCaptureRunning}
+              t={t}
+            />
+          )}
+        </section>
+      ) : null}
+
+      <section className="flex flex-col gap-2.5">
+        <span className="font-semibold text-ant-secondary text-xs uppercase tracking-wide">
+          {t("androidPermissions.sections.recommended")}
+        </span>
+
+        <div className="flex items-center justify-between gap-3 rounded-4 border border-ant-border-secondary bg-ant-container p-3.5">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="font-medium text-ant-text text-sm">
+              {t("androidPermissions.keepAlive.title")}
+            </span>
+            <span className="text-ant-secondary text-xs leading-relaxed">
+              {t("androidPermissions.keepAlive.description")}
+            </span>
+          </div>
+          <Switch
+            aria-label={t("androidPermissions.keepAlive.title")}
+            checked={android.backgroundKeepAlive}
+            disabled={busy}
+            loading={activeAction === "keepAlive"}
+            onChange={handleKeepAliveChange}
+          />
+        </div>
+
+        <PermissionCard
+          action={
+            <Button
+              disabled={status.storageGranted || busy}
+              onClick={handleRequestStorage}
+              shape={mobile ? "round" : "default"}
+              size="small"
+            >
+              {status.storageGranted
+                ? t("androidPermissions.actions.ready")
+                : t("androidPermissions.actions.openSettings")}
+            </Button>
+          }
+          description={t("androidPermissions.permissions.storage.description")}
+          ready={status.storageGranted}
+          title={t("androidPermissions.permissions.storage.title")}
+        />
+
+        <PermissionCard
+          action={
+            <Button
+              disabled={status.batteryIgnored || busy}
+              onClick={handleRequestBattery}
+              shape={mobile ? "round" : "default"}
+              size="small"
+            >
+              {status.batteryIgnored
+                ? t("androidPermissions.actions.ready")
+                : t("androidPermissions.actions.openSettings")}
+            </Button>
+          }
+          description={t("androidPermissions.permissions.battery.description")}
+          ready={status.batteryIgnored}
+          title={t("androidPermissions.permissions.battery.title")}
+        />
+
+        <PermissionCard
+          action={
+            <Button
+              disabled={status.notificationGranted || busy}
+              onClick={handleRequestNotification}
+              shape={mobile ? "round" : "default"}
+              size="small"
+            >
+              {status.notificationGranted
+                ? t("androidPermissions.actions.ready")
+                : t("androidPermissions.actions.openSettings")}
+            </Button>
+          }
+          description={t(
+            "androidPermissions.permissions.notification.description",
+          )}
+          ready={status.notificationGranted}
+          title={t("androidPermissions.permissions.notification.title")}
+        />
+      </section>
+    </div>
+  );
+
+  if (isAndroid) {
+    return (
+      <MobilePageDrawer
+        extra={
+          <Button
+            aria-label={t("androidPermissions.actions.refresh")}
+            icon={<i className="i-lucide:refresh-cw size-4" />}
+            onClick={handleRefresh}
+            type="text"
+          />
+        }
+        footer={modalFooter}
+        onClose={handleCancel}
+        open={open}
+        title={t("androidPermissions.title")}
+      >
+        {permissionsBody}
+      </MobilePageDrawer>
+    );
+  }
 
   return (
     <Modal
@@ -270,235 +559,10 @@ export const AndroidPermissionsModal: FC<AndroidPermissionsModalProps> = (
       footer={modalFooter}
       onCancel={handleCancel}
       open={open}
-      style={mobile ? { paddingBottom: 0 } : void 0}
-      styles={{
-        body: mobile
-          ? {
-              flex: "1 1 auto",
-              minHeight: 0,
-              overflowY: "auto",
-              paddingInline: 0,
-            }
-          : void 0,
-        container: mobile
-          ? {
-              display: "flex",
-              flexDirection: "column",
-              height: "82dvh",
-              paddingBottom: 0,
-            }
-          : void 0,
-        footer: mobile
-          ? {
-              borderTop: "1px solid var(--ant-color-border-secondary)",
-              flex: "0 0 auto",
-              marginTop: 0,
-              paddingBottom: "var(--mobile-safe-area-bottom)",
-              paddingTop: 12,
-            }
-          : void 0,
-      }}
       title={modalTitle}
-      width={mobile ? "calc(100vw - 1.5rem)" : 520}
+      width={520}
     >
-      <div
-        className={cn(
-          "flex select-none flex-col pt-2 text-xs",
-          mobile ? "gap-3" : "gap-4",
-        )}
-      >
-        <p className="m-0 text-ant-secondary leading-relaxed">
-          {t("androidPermissions.description")}
-        </p>
-
-        <div className="grid gap-2 sm:grid-cols-2">
-          <ModeCard
-            description={t("androidPermissions.modes.full.description")}
-            icon="i-lucide:zap"
-            selected={status.modeSelected && status.mode === "full"}
-            title={t("androidPermissions.modes.full.title")}
-          />
-          <ModeCard
-            description={t("androidPermissions.modes.basic.description")}
-            icon="i-lucide:panel-top"
-            selected={status.modeSelected && status.mode === "basic"}
-            title={t("androidPermissions.modes.basic.title")}
-          />
-        </div>
-
-        <section className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-ant-text">
-              {t("androidPermissions.sections.required")}
-            </span>
-            <Button onClick={() => void fetchStatus()} size="small" type="text">
-              {t("androidPermissions.actions.refresh")}
-            </Button>
-          </div>
-
-          <div className={permissionCardClass}>
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-1.5 font-medium text-ant-text">
-                <span>{t("androidPermissions.permissions.root.title")}</span>
-                <Tag color={rootAuthorized ? "success" : "warning"}>
-                  {t(`androidPermissions.rootStatus.${status.rootStatus}`)}
-                </Tag>
-              </div>
-              <span className="text-ant-secondary text-xs">
-                {t("androidPermissions.permissions.root.description")}
-              </span>
-            </div>
-            <Button
-              className={permissionActionClass}
-              disabled={rootAuthorized || busy}
-              loading={activeAction === "root"}
-              onClick={() => void handleAuthorizeRoot()}
-              size="small"
-              type={rootAuthorized ? "default" : "primary"}
-            >
-              {rootAuthorized
-                ? t("androidPermissions.actions.ready")
-                : t("androidPermissions.actions.authorizeRoot")}
-            </Button>
-          </div>
-
-          <div className={permissionCardClass}>
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-1.5 font-medium text-ant-text">
-                <span>{t("androidPermissions.permissions.overlay.title")}</span>
-                <Tag color={status.overlayGranted ? "success" : "warning"}>
-                  {status.overlayGranted
-                    ? t("androidPermissions.status.enabled")
-                    : t("androidPermissions.status.pending")}
-                </Tag>
-              </div>
-              <span className="text-ant-secondary text-xs">
-                {t("androidPermissions.permissions.overlay.description")}
-              </span>
-            </div>
-            <Button
-              className={permissionActionClass}
-              disabled={status.overlayGranted || busy}
-              onClick={() => void handleRequest("overlay")}
-              size="small"
-              type={status.overlayGranted ? "default" : "primary"}
-            >
-              {status.overlayGranted
-                ? t("androidPermissions.actions.ready")
-                : t("androidPermissions.actions.openSettings")}
-            </Button>
-          </div>
-        </section>
-
-        {status.modeSelected && (
-          <section className="rounded-xl border border-ant-border-secondary bg-ant-fill-quaternary p-3">
-            <div className="mb-2 font-medium text-ant-text">
-              {t("androidPermissions.sections.runtime")}
-            </div>
-            {status.mode === "full" ? (
-              <>
-                <RuntimeRow
-                  label={t("androidPermissions.runtime.capture")}
-                  running={status.clipboardMonitorRunning}
-                  t={t}
-                />
-                <RuntimeRow
-                  label={t("androidPermissions.runtime.gesture")}
-                  running={status.gestureMonitorRunning}
-                  t={t}
-                />
-              </>
-            ) : (
-              <RuntimeRow
-                label={t("androidPermissions.runtime.foregroundCapture")}
-                running={status.foregroundCaptureRunning}
-                t={t}
-              />
-            )}
-          </section>
-        )}
-
-        <section className="flex flex-col gap-2.5">
-          <span className="font-medium text-ant-text">
-            {t("androidPermissions.sections.recommended")}
-          </span>
-
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-ant-border-secondary bg-ant-container p-3 shadow-xs">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="font-medium text-ant-text">
-                {t("androidPermissions.keepAlive.title")}
-              </span>
-              <span className="text-ant-secondary text-xs leading-relaxed">
-                {t("androidPermissions.keepAlive.description")}
-              </span>
-            </div>
-            <Switch
-              aria-label={t("androidPermissions.keepAlive.title")}
-              checked={android.backgroundKeepAlive}
-              disabled={busy}
-              loading={activeAction === "keepAlive"}
-              onChange={handleKeepAliveChange}
-            />
-          </div>
-
-          <PermissionCard
-            action={
-              <Button
-                disabled={status.storageGranted || busy}
-                onClick={() => void handleRequest("storage")}
-                size="small"
-              >
-                {status.storageGranted
-                  ? t("androidPermissions.actions.ready")
-                  : t("androidPermissions.actions.openSettings")}
-              </Button>
-            }
-            description={t(
-              "androidPermissions.permissions.storage.description",
-            )}
-            ready={status.storageGranted}
-            title={t("androidPermissions.permissions.storage.title")}
-          />
-
-          <PermissionCard
-            action={
-              <Button
-                disabled={status.batteryIgnored || busy}
-                onClick={() => void handleRequest("battery")}
-                size="small"
-              >
-                {status.batteryIgnored
-                  ? t("androidPermissions.actions.ready")
-                  : t("androidPermissions.actions.openSettings")}
-              </Button>
-            }
-            description={t(
-              "androidPermissions.permissions.battery.description",
-            )}
-            ready={status.batteryIgnored}
-            title={t("androidPermissions.permissions.battery.title")}
-          />
-
-          <PermissionCard
-            action={
-              <Button
-                disabled={status.notificationGranted || busy}
-                onClick={() => void handleRequest("notification")}
-                size="small"
-              >
-                {status.notificationGranted
-                  ? t("androidPermissions.actions.ready")
-                  : t("androidPermissions.actions.openSettings")}
-              </Button>
-            }
-            description={t(
-              "androidPermissions.permissions.notification.description",
-            )}
-            ready={status.notificationGranted}
-            title={t("androidPermissions.permissions.notification.title")}
-          />
-        </section>
-      </div>
+      {permissionsBody}
     </Modal>
   );
 };
@@ -517,7 +581,7 @@ const ModeCard: FC<ModeCardProps> = (props) => {
   return (
     <div
       className={cn(
-        "rounded-xl border p-3",
+        "rounded-4 border p-3.5",
         selected
           ? "border-ant-primary bg-ant-primary-bg"
           : "border-ant-border-secondary bg-ant-container",
@@ -554,7 +618,7 @@ const PermissionCard: FC<PermissionCardProps> = (props) => {
   const { t } = useTranslation("common");
 
   return (
-    <div className="flex flex-col items-stretch gap-2 rounded-xl border border-ant-border-secondary bg-ant-container p-3 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col items-stretch gap-2 rounded-4 border border-ant-border-secondary bg-ant-container p-3.5 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-1.5 font-medium text-ant-text">
           <span>{title}</span>

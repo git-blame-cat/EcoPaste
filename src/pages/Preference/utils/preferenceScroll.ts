@@ -1,7 +1,7 @@
 /**
  * 切换一级或二级偏好分类时重置阅读位置，避免产生纵向滚动切换感。
  */
-export function resetContentScroll(container: HTMLDivElement | null) {
+export function resetContentScroll(container: HTMLElement | null) {
   if (!container) return;
 
   container.scrollTo({
@@ -14,7 +14,7 @@ export function resetContentScroll(container: HTMLDivElement | null) {
  * 搜索跳转后把目标设置项滚到视野中，方便用户确认定位结果。
  */
 export function scrollHighlightedSetting(
-  container: HTMLDivElement | null,
+  container: HTMLElement | null,
   settingId: string,
   reduceMotion: boolean,
 ) {

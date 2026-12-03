@@ -30,14 +30,21 @@ export function buildUpdaterManifest(
   signatures,
   options = {},
 ) {
-  const { publishedAt = new Date(), releaseDownloadBaseUrl } = options;
+  const {
+    androidOnly = false,
+    publishedAt = new Date(),
+    releaseDownloadBaseUrl,
+  } = options;
   if (!releaseDownloadBaseUrl) {
     throw new Error("Release download base URL is missing");
   }
 
   const platforms = {};
+  const targetBundles = androidOnly
+    ? updaterBundles.filter((bundle) => bundle.signed === false)
+    : updaterBundles;
 
-  for (const bundle of updaterBundles) {
+  for (const bundle of targetBundles) {
     const name = `EcoPaste_${version}${bundle.suffix}`;
     const asset = assets.find((candidate) => candidate.name === name);
     if (!asset?.url) {
@@ -124,9 +131,12 @@ async function main() {
     { headers },
   );
   const assets = await assetsResponse.json();
-  const signatureNames = updaterBundles
-    .filter((bundle) => bundle.signed !== false)
-    .map((bundle) => `EcoPaste_${version}${bundle.suffix}.sig`);
+  const androidOnly = process.env.ANDROID_ONLY === "true";
+  const signatureNames = androidOnly
+    ? []
+    : updaterBundles
+        .filter((bundle) => bundle.signed !== false)
+        .map((bundle) => `EcoPaste_${version}${bundle.suffix}.sig`);
   const signatures = {};
 
   for (const name of signatureNames) {
@@ -149,6 +159,7 @@ async function main() {
 
   const releaseDownloadBaseUrl = `${serverUrl}/${repository}/releases/download/${encodeURIComponent(tagName)}`;
   const manifest = buildUpdaterManifest(version, assets, signatures, {
+    androidOnly,
     releaseDownloadBaseUrl,
   });
   await mkdir(dirname(outputPath), { recursive: true });
