@@ -1,3 +1,5 @@
+//! 设置读写与系统集成联动命令（全局快捷键、托盘、开机自启与同步唤醒）。
+
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::Result;
