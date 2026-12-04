@@ -77,6 +77,7 @@ object EcoPasteBridge {
     private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
     private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
     private const val SOURCE_APP_CACHE_BYTES = 4 * 1024 * 1024
+    private val HOTSPOT_RECHECK_CHECKPOINTS_MS = longArrayOf(400L, 1200L)
     private var currentActivityRef: WeakReference<Activity>? = null
     private var lanDiscoveryLock: WifiManager.MulticastLock? = null
     private var lanDiscoveryLeaseCount = 0
@@ -94,6 +95,8 @@ object EcoPasteBridge {
     private var tetheredInterfaceNames: Set<String>? = null
     private var tetheringEventCallback: Any? = null
     private var legacyTetheringReceiver: BroadcastReceiver? = null
+    private val lanRefreshHandler = Handler(Looper.getMainLooper())
+    private var pendingHotspotRefresh: Runnable? = null
     private var publishedLanFingerprint: String? = null
     private var pendingLanNetworkNotification: PendingNetworkNotification? = null
     private var rootClipboardMonitor: RootClipboardMonitor? = null
@@ -1142,7 +1145,7 @@ object EcoPasteBridge {
             tetheringEventCallback = TetheringMonitorApi36.register(context) { interfaceNames ->
                 synchronized(this@EcoPasteBridge) {
                     tetheredInterfaceNames = interfaceNames
-                    publishLanInterfaceNotification("tethering-changed")
+                    scheduleHotspotLanRefresh("tethering-changed")
                 }
             }
         } catch (error: RuntimeException) {
@@ -1154,8 +1157,11 @@ object EcoPasteBridge {
     private fun registerLegacyTetheringReceiver(context: Context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                val action = intent?.action ?: "tethering-broadcast"
-                refreshLanInterfaceNotification("legacy-tethering:$action")
+                val action = intent?.action ?: return
+                if (action != ACTION_TETHER_STATE_CHANGED && action != ACTION_WIFI_AP_STATE_CHANGED) {
+                    return
+                }
+                scheduleHotspotLanRefresh("legacy-tethering:$action")
             }
         }
         val filter = IntentFilter().apply {
@@ -1167,7 +1173,7 @@ object EcoPasteBridge {
                 context,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
+                ContextCompat.RECEIVER_EXPORTED,
             )
             legacyTetheringReceiver = receiver
         } catch (error: RuntimeException) {
@@ -1231,6 +1237,37 @@ object EcoPasteBridge {
             wifiLanAddresses = multicastInterfaces.toSet()
         }
         publishLanInterfaceNotification("wifi-$reason")
+    }
+
+    /** Debounces hotspot state bursts and runs bounded rechecks for late IPv4 assignment/teardown. */
+    @Synchronized
+    private fun scheduleHotspotLanRefresh(reason: String) {
+        pendingHotspotRefresh?.let { lanRefreshHandler.removeCallbacks(it) }
+        pendingHotspotRefresh = null
+        refreshLanInterfaceNotification(reason)
+        scheduleHotspotRecheckStep(reason, 0)
+    }
+
+    @Synchronized
+    private fun scheduleHotspotRecheckStep(reason: String, stepIndex: Int) {
+        if (stepIndex >= HOTSPOT_RECHECK_CHECKPOINTS_MS.size) return
+        val checkpointMs = HOTSPOT_RECHECK_CHECKPOINTS_MS[stepIndex]
+        val waitMs = if (stepIndex == 0) {
+            checkpointMs
+        } else {
+            checkpointMs - HOTSPOT_RECHECK_CHECKPOINTS_MS[stepIndex - 1]
+        }
+        lateinit var task: Runnable
+        task = Runnable {
+            synchronized(this@EcoPasteBridge) {
+                if (pendingHotspotRefresh !== task) return@Runnable
+                pendingHotspotRefresh = null
+                refreshLanInterfaceNotification("$reason-recheck-${checkpointMs}ms")
+                scheduleHotspotRecheckStep(reason, stepIndex + 1)
+            }
+        }
+        pendingHotspotRefresh = task
+        lanRefreshHandler.postDelayed(task, waitMs)
     }
 
     /** Publishes the union of client Wi-Fi and hotspot interfaces without background polling. */
