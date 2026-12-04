@@ -327,3 +327,17 @@ pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
     Ok(())
 }
+
+pub(super) fn raise_visible_update_window(app_handle: &AppHandle) -> Result<()> {
+    set_update_window_foreground(app_handle, true)?;
+    if let Some(window) = app_handle.get_webview_window(UPDATE_WINDOW_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            window.set_focus().map_err(|err| anyhow::anyhow!(err))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_clipboard_window_hide(app_handle: &AppHandle) {
+    crate::menu::context_window::hide(app_handle);
+}

@@ -5,7 +5,7 @@ use crate::settings::{Settings, SettingsStore};
 use crate::{admin, autostart, shortcut, tray, window};
 
 /// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.SETTINGS_UPDATED` 一一对应。
-const SETTINGS_UPDATED_EVENT: &str = "settings://updated";
+const SETTINGS_UPDATED_EVENT: &str = crate::core::events::SETTINGS_UPDATED;
 
 /// 读取内存设置快照，分别记录首屏 IPC 排队与快照读取耗时。
 #[tauri::command]
@@ -101,7 +101,7 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
     }
 
     if touches_sync {
-        crate::sync::notify_settings_changed(&app);
+        crate::sync_host::notify_settings_changed(&app);
     }
 
     emit_settings_updated(&app, &next);
@@ -115,7 +115,7 @@ pub async fn reset_settings(app: AppHandle) -> Result<Settings> {
     let next = app.state::<SettingsStore>().reset()?;
 
     apply_reset_side_effects(&app, &next);
-    crate::sync::notify_settings_changed(&app);
+    crate::sync_host::notify_settings_changed(&app);
     emit_settings_updated(&app, &next);
 
     Ok(next)

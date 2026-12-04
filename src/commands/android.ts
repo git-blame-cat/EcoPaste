@@ -1,33 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
+import { TAURI_COMMAND } from "@/constants/commands";
+import type {
+  AndroidMode,
+  AndroidModeResult,
+  AndroidPermissionsStatus,
+  AndroidRootResult,
+} from "@/types/android";
 
-export type AndroidMode = "basic" | "full";
-export type AndroidRootStatus = "authorized" | "unavailable" | "unknown";
-
-export interface AndroidPermissionsStatus {
-  overlayGranted: boolean;
-  notificationGranted: boolean;
-  batteryIgnored: boolean;
-  storageGranted: boolean;
-  rootStatus: AndroidRootStatus;
-  overlayServiceRunning: boolean;
-  clipboardMonitorRunning: boolean;
-  gestureMonitorRunning: boolean;
-  foregroundCaptureRunning: boolean;
-  mode: AndroidMode;
-  modeSelected: boolean;
-}
-
-export interface AndroidRootResult {
-  success: boolean;
-  rootStatus: AndroidRootStatus;
-  message: string;
-}
-
-export interface AndroidModeResult {
-  success: boolean;
-  mode: AndroidMode;
-  message: string;
-}
+export type * from "@/types/android";
 
 /**
  * 获取 Android 端各项系统权限与服务开启状态
@@ -35,7 +15,7 @@ export interface AndroidModeResult {
 export const getAndroidPermissionsStatus =
   async (): Promise<AndroidPermissionsStatus> => {
     return await invoke<AndroidPermissionsStatus>(
-      "get_android_permissions_status",
+      TAURI_COMMAND.GET_ANDROID_PERMISSIONS_STATUS,
     );
   };
 
@@ -45,24 +25,26 @@ export const getAndroidPermissionsStatus =
 export const requestAndroidPermission = async (
   kind: "overlay" | "battery" | "notification" | "storage",
 ): Promise<void> => {
-  await invoke("request_android_permission", { kind });
+  await invoke(TAURI_COMMAND.REQUEST_ANDROID_PERMISSION, { kind });
 };
 
 /**
  * 最小化退回后台
  */
 export const minimizeAndroidApp = async (): Promise<void> => {
-  await invoke("minimize_android_app");
+  await invoke(TAURI_COMMAND.MINIMIZE_ANDROID_APP);
 };
 
 /** 仅在用户明确点击时请求 Root 管理器授权。 */
 export const authorizeAndroidRoot = async (): Promise<AndroidRootResult> => {
-  return await invoke<AndroidRootResult>("authorize_android_root");
+  return await invoke<AndroidRootResult>(TAURI_COMMAND.AUTHORIZE_ANDROID_ROOT);
 };
 
 /** 切换 Android 完整/基础运行模式。 */
 export const setAndroidMode = async (
   mode: AndroidMode,
 ): Promise<AndroidModeResult> => {
-  return await invoke<AndroidModeResult>("set_android_mode", { mode });
+  return await invoke<AndroidModeResult>(TAURI_COMMAND.SET_ANDROID_MODE, {
+    mode,
+  });
 };

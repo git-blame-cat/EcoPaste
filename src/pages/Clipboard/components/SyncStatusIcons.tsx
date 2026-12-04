@@ -1,389 +1,26 @@
-import { listen } from "@tauri-apps/api/event";
-import { useMount, useUnmount } from "ahooks";
-import { Button } from "antd";
-import type { FC, MouseEventHandler, ReactElement } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { FC } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  type CloudDeviceDirectory,
-  getSyncStatus,
-  listCloudDevices,
-  reconnectCloud,
-  reconnectSyncPeer,
-  type SyncChannelState,
-  type SyncStatus,
-  showWindow,
-} from "@/commands";
-import { MobilePageDrawer } from "@/components/MobilePageShell";
-import MobileSheet from "@/components/MobileSheet";
 import Popover from "@/components/Popover";
-import { TAURI_EVENT } from "@/constants/events";
-import { WINDOW_LABEL } from "@/constants/windows";
-import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
-import { router } from "@/router";
-import {
-  isCurrentWindowDormant,
-  isCurrentWindowVisible,
-} from "@/stores/windowLifecycle";
-import { cn } from "@/utils/cn";
 import { isAndroid } from "@/utils/is";
-import { log } from "@/utils/log";
-import CloudDevicesDrawer from "./CloudDevicesDrawer";
-import { CloudNetworkDetailsContent } from "./CloudNetworkDetailsPanel";
-import CloudRecordsDrawer from "./CloudRecordsDrawer";
 import HeaderActionPopoverPanel from "./HeaderActionPopoverPanel";
-import { LanNetworkDetailsContent } from "./LanNetworkDetailsPanel";
-import {
-  channelBadgeClassName,
-  channelTextClassName,
-} from "./SyncChannelVisual";
 import SyncCloudDetails from "./SyncCloudDetails";
 import SyncLanDetails from "./SyncLanDetails";
-import { createSyncStatusRefresh } from "./SyncStatusIcons.logic";
+import SyncMobileSheets from "./syncStatus/SyncMobileSheets";
+import SyncStatusButton from "./syncStatus/SyncStatusButton";
+import { useSyncStatusController } from "./syncStatus/useSyncStatusController";
 
-const HIDDEN_WARM_REFRESH_DEBOUNCE_MS = 120;
 const PANEL_MAX_WIDTH = 360;
 
 interface SyncStatusIconsProps {
   compact?: boolean;
 }
 
-interface CloudDirectoryState {
-  directory: CloudDeviceDirectory | null;
-  error: boolean;
-  key: string | null;
-  loading: boolean;
-}
-
-type AndroidSecondaryTarget = "cloud-details" | "lan-details" | null;
-
 const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
   const { compact = false } = props;
   const { t } = useTranslation("clipboard");
-  const lifecycle = useWindowLifecycle();
-  const [status, setStatus] = useState<SyncStatus | null>(null);
-  const [devicesOpen, setDevicesOpen] = useState(false);
-  const [recordsOpen, setRecordsOpen] = useState(false);
-  const [androidSecondary, setAndroidSecondary] =
-    useState<AndroidSecondaryTarget>(null);
-  const lastAndroidSecondaryRef = useRef<"cloud-details" | "lan-details">(
-    "lan-details",
-  );
-  if (androidSecondary !== null) {
-    lastAndroidSecondaryRef.current = androidSecondary;
-  }
-  const [detailsTarget, setDetailsTarget] = useState<"lan" | "cloud" | null>(
-    null,
-  );
-  const lastDetailsTargetRef = useRef<"lan" | "cloud">("lan");
-  if (detailsTarget !== null) {
-    lastDetailsTargetRef.current = detailsTarget;
-  }
-  const [reconnectingKey, setReconnectingKey] = useState<string | null>(null);
-  const [cloudDirectoryState, setCloudDirectoryState] =
-    useState<CloudDirectoryState>({
-      directory: null,
-      error: false,
-      key: null,
-      loading: false,
-    });
-
-  const warmRefreshTimerRef = useRef<number | null>(null);
-  const dirtyWhileDormantRef = useRef(false);
-  const hasLoadedStatusRef = useRef(false);
-  const mountedRef = useRef(false);
-  const unlistenRef = useRef<null | (() => void)>(null);
-  const refreshRef = useRef<null | (() => Promise<void> | undefined)>(null);
-  const directoryGenerationRef = useRef(0);
-
-  if (!refreshRef.current) {
-    refreshRef.current = createSyncStatusRefresh({
-      isActive: () => {
-        return mountedRef.current && !isCurrentWindowDormant();
-      },
-      onError: (error) => {
-        log.error("load clipboard sync status failed", error);
-      },
-      read: getSyncStatus,
-      write: (nextStatus) => {
-        hasLoadedStatusRef.current = true;
-        setStatus(nextStatus);
-      },
-    });
-  }
-  const refresh = refreshRef.current;
-
-  const cloudSpaceKey =
-    status?.enabled &&
-    status.cloudEnabled &&
-    status.paired &&
-    status.cloudEndpointId
-      ? `${status.groupId ?? ""}:${status.cloudEndpointId}`
-      : null;
-
-  const clearWarmRefreshTimer = useCallback(() => {
-    if (warmRefreshTimerRef.current === null) return;
-
-    window.clearTimeout(warmRefreshTimerRef.current);
-    warmRefreshTimerRef.current = null;
-  }, []);
-
-  const loadCloudDirectory = useCallback(async () => {
-    if (!cloudSpaceKey || !mountedRef.current) return;
-
-    const targetKey = cloudSpaceKey;
-    const generation = directoryGenerationRef.current + 1;
-    directoryGenerationRef.current = generation;
-    setCloudDirectoryState((current) => {
-      return {
-        directory: current.key === targetKey ? current.directory : null,
-        error: false,
-        key: targetKey,
-        loading: true,
-      };
-    });
-    try {
-      const directory = await listCloudDevices({ silent: true });
-      if (
-        !mountedRef.current ||
-        directoryGenerationRef.current !== generation
-      ) {
-        return;
-      }
-      setCloudDirectoryState({
-        directory,
-        error: false,
-        key: targetKey,
-        loading: false,
-      });
-    } catch {
-      if (
-        !mountedRef.current ||
-        directoryGenerationRef.current !== generation
-      ) {
-        return;
-      }
-      setCloudDirectoryState((current) => {
-        return {
-          directory: current.key === targetKey ? current.directory : null,
-          error: true,
-          key: targetKey,
-          loading: false,
-        };
-      });
-    }
-  }, [cloudSpaceKey]);
-
-  async function initialize() {
-    try {
-      const unlisten = await listen(
-        TAURI_EVENT.SYNC_UPDATED,
-        handleSyncUpdated,
-      );
-      if (!mountedRef.current) {
-        unlisten();
-        return;
-      }
-      unlistenRef.current = unlisten;
-      if (isCurrentWindowDormant()) {
-        dirtyWhileDormantRef.current = true;
-        return;
-      }
-      void refresh();
-    } catch (error) {
-      log.error("initialize clipboard sync status failed", error);
-    }
-  }
-
-  useMount(() => {
-    mountedRef.current = true;
-    void initialize();
-  });
-
-  useUnmount(() => {
-    mountedRef.current = false;
-    directoryGenerationRef.current += 1;
-    clearWarmRefreshTimer();
-    unlistenRef.current?.();
-  });
-
-  function handleSyncUpdated() {
-    if (!mountedRef.current) return;
-    if (isCurrentWindowDormant()) {
-      dirtyWhileDormantRef.current = true;
-      clearWarmRefreshTimer();
-      return;
-    }
-    if (isCurrentWindowVisible()) {
-      dirtyWhileDormantRef.current = false;
-      clearWarmRefreshTimer();
-      void refresh();
-      return;
-    }
-
-    clearWarmRefreshTimer();
-    warmRefreshTimerRef.current = window.setTimeout(() => {
-      warmRefreshTimerRef.current = null;
-      if (!mountedRef.current || isCurrentWindowDormant()) {
-        dirtyWhileDormantRef.current = true;
-        return;
-      }
-      void refresh();
-    }, HIDDEN_WARM_REFRESH_DEBOUNCE_MS);
-  }
-
-  useEffect(() => {
-    if (!lifecycle.initialized) return;
-
-    if (!lifecycle.visible) {
-      setDetailsTarget(null);
-      setDevicesOpen(false);
-      setRecordsOpen(false);
-      setAndroidSecondary(null);
-      if (lifecycle.phase === "dormant") {
-        clearWarmRefreshTimer();
-      }
-      return;
-    }
-
-    clearWarmRefreshTimer();
-    if (dirtyWhileDormantRef.current || !hasLoadedStatusRef.current) {
-      dirtyWhileDormantRef.current = false;
-      void refresh();
-    }
-  }, [
-    clearWarmRefreshTimer,
-    lifecycle.initialized,
-    lifecycle.phase,
-    lifecycle.visible,
-    refresh,
-  ]);
-
-  useEffect(() => {
-    if (detailsTarget !== "cloud" || !cloudSpaceKey) return;
-
-    void loadCloudDirectory();
-  }, [cloudSpaceKey, detailsTarget, loadCloudDirectory]);
-
-  async function handleReconnect(deviceId?: string) {
-    setReconnectingKey(deviceId ?? "all");
-    try {
-      setStatus(await reconnectSyncPeer(deviceId));
-    } catch {
-      // 命令层已统一记录并显示错误。
-    } finally {
-      setReconnectingKey(null);
-    }
-  }
-
-  async function handleReconnectCloud() {
-    setReconnectingKey("cloud");
-    try {
-      setStatus(await reconnectCloud());
-      if (cloudSpaceKey) {
-        void loadCloudDirectory();
-      }
-    } catch {
-      // 命令层已统一记录并显示错误。
-    } finally {
-      setReconnectingKey(null);
-    }
-  }
-
-  function handleRefreshCloudDirectory() {
-    void loadCloudDirectory();
-  }
-
-  function openSecondaryWindow(label: string) {
-    setDetailsTarget(null);
-    void showWindow(label);
-  }
-
-  function handleOpenRecords() {
-    if (!isAndroid) {
-      openSecondaryWindow(WINDOW_LABEL.CLOUD_RECORDS);
-      return;
-    }
-    setRecordsOpen(true);
-  }
-
-  function handleOpenDevices() {
-    if (!isAndroid) {
-      openSecondaryWindow(WINDOW_LABEL.CLOUD_DEVICES);
-      return;
-    }
-    setDevicesOpen(true);
-  }
-
-  function handleOpenCloudDetailsWindow() {
-    if (!isAndroid) {
-      openSecondaryWindow(WINDOW_LABEL.CLOUD_DETAILS);
-      return;
-    }
-    setAndroidSecondary("cloud-details");
-  }
-
-  function handleOpenLanDetailsWindow() {
-    if (!isAndroid) {
-      openSecondaryWindow(WINDOW_LABEL.LAN_DETAILS);
-      return;
-    }
-    setAndroidSecondary("lan-details");
-  }
-
-  function handleOpenSettings() {
-    setDetailsTarget(null);
-    setAndroidSecondary(null);
-    if (isAndroid) {
-      void router.navigate("/preference");
-      return;
-    }
-    void showWindow(WINDOW_LABEL.PREFERENCE);
-  }
-
-  function handleCloseDevices() {
-    setDevicesOpen(false);
-  }
-
-  function handleCloseRecords() {
-    setRecordsOpen(false);
-  }
-
-  function handleCloseAndroidSecondary() {
-    setAndroidSecondary(null);
-  }
-
-  function handleOpenLanDetails() {
-    setDetailsTarget("lan");
-  }
-
-  function handleOpenCloudDetails() {
-    setDetailsTarget("cloud");
-  }
-
-  function handleLanDetailsOpenChange(open: boolean) {
-    setDetailsTarget((current) => {
-      if (open) return "lan";
-
-      return current === "lan" ? null : current;
-    });
-  }
-
-  function handleCloudDetailsOpenChange(open: boolean) {
-    setDetailsTarget((current) => {
-      if (open) return "cloud";
-
-      return current === "cloud" ? null : current;
-    });
-  }
-
-  function handleCloseDetails() {
-    setDetailsTarget(null);
-  }
-
-  function handleReconnectAll() {
-    void handleReconnect();
-  }
+  const controller = useSyncStatusController();
+  const { activeDirectory, detailsTarget, reconnectingKey, status } =
+    controller;
 
   const lanState = status?.lan.state ?? "disabled";
   const cloudState = status?.cloud.state ?? "disabled";
@@ -391,16 +28,11 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
   const lanLabel = t(`syncStatus.lan.${lanState}`);
   const cloudLabel = t(`syncStatus.cloud.${cloudState}`);
 
-  const activeDirectory =
-    cloudSpaceKey && cloudDirectoryState.key === cloudSpaceKey
-      ? cloudDirectoryState
-      : null;
-
   const lanDetails = (
     <SyncLanDetails
-      onOpenDetails={handleOpenLanDetailsWindow}
-      onOpenSettings={handleOpenSettings}
-      onReconnect={handleReconnect}
+      onOpenDetails={controller.handleOpenLanDetailsWindow}
+      onOpenSettings={controller.handleOpenSettings}
+      onReconnect={controller.handleReconnect}
       reconnectingKey={reconnectingKey}
       showHeader={!isAndroid}
       status={status}
@@ -412,47 +44,45 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
       directory={activeDirectory?.directory ?? null}
       directoryError={activeDirectory?.error ?? false}
       directoryLoading={activeDirectory?.loading ?? false}
-      onOpenDetails={handleOpenCloudDetailsWindow}
-      onOpenDevices={handleOpenDevices}
-      onOpenRecords={handleOpenRecords}
-      onOpenSettings={handleOpenSettings}
-      onReconnect={handleReconnectCloud}
-      onRefreshDirectory={handleRefreshCloudDirectory}
+      onOpenDetails={controller.handleOpenCloudDetailsWindow}
+      onOpenDevices={controller.handleOpenDevices}
+      onOpenRecords={controller.handleOpenRecords}
+      onOpenSettings={controller.handleOpenSettings}
+      onReconnect={controller.handleReconnectCloud}
+      onRefreshDirectory={controller.handleRefreshCloudDirectory}
       reconnecting={reconnectingKey === "cloud"}
       showHeader={!isAndroid}
       status={status}
     />
   );
 
-  const renderedDetailsTarget = detailsTarget ?? lastDetailsTargetRef.current;
-  const renderedAndroidSecondary =
-    androidSecondary ?? lastAndroidSecondaryRef.current;
-
   return (
     <>
       <div className="flex shrink-0 items-center gap-1">
         {isAndroid ? (
           <>
-            {renderStatusButton({
-              buttonClassName,
-              icon:
-                lanState === "disabled" ? "i-lucide:wifi-off" : "i-lucide:wifi",
-              iconClassName: "size-4 -translate-y-[0.5px]",
-              label: lanLabel,
-              onClick: handleOpenLanDetails,
-              state: lanState,
-            })}
-            {renderStatusButton({
-              buttonClassName,
-              icon:
+            <SyncStatusButton
+              buttonClassName={buttonClassName}
+              icon={
+                lanState === "disabled" ? "i-lucide:wifi-off" : "i-lucide:wifi"
+              }
+              iconClassName="size-4 -translate-y-[0.5px]"
+              label={lanLabel}
+              onClick={controller.handleOpenLanDetails}
+              state={lanState}
+            />
+            <SyncStatusButton
+              buttonClassName={buttonClassName}
+              icon={
                 cloudState === "disabled"
                   ? "i-lucide:cloud-off"
-                  : "i-lucide:cloud",
-              iconClassName: "size-4",
-              label: cloudLabel,
-              onClick: handleOpenCloudDetails,
-              state: cloudState,
-            })}
+                  : "i-lucide:cloud"
+              }
+              iconClassName="size-4"
+              label={cloudLabel}
+              onClick={controller.handleOpenCloudDetails}
+              state={cloudState}
+            />
           </>
         ) : (
           <>
@@ -462,22 +92,23 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
                   {lanDetails}
                 </HeaderActionPopoverPanel>
               }
-              onOpenChange={handleLanDetailsOpenChange}
+              onOpenChange={controller.handleLanDetailsOpenChange}
               open={detailsTarget === "lan"}
               placement="bottomRight"
               tooltip={{ mouseEnterDelay: 0.3, title: lanLabel }}
               trigger="click"
             >
-              {renderStatusButton({
-                buttonClassName,
-                icon:
+              <SyncStatusButton
+                buttonClassName={buttonClassName}
+                icon={
                   lanState === "disabled"
                     ? "i-lucide:wifi-off"
-                    : "i-lucide:wifi",
-                iconClassName: "size-4 -translate-y-[0.5px]",
-                label: lanLabel,
-                state: lanState,
-              })}
+                    : "i-lucide:wifi"
+                }
+                iconClassName="size-4 -translate-y-[0.5px]"
+                label={lanLabel}
+                state={lanState}
+              />
             </Popover>
 
             <Popover
@@ -486,258 +117,58 @@ const SyncStatusIcons: FC<SyncStatusIconsProps> = (props) => {
                   {cloudDetails}
                 </HeaderActionPopoverPanel>
               }
-              onOpenChange={handleCloudDetailsOpenChange}
+              onOpenChange={controller.handleCloudDetailsOpenChange}
               open={detailsTarget === "cloud"}
               placement="bottomRight"
               tooltip={{ mouseEnterDelay: 0.3, title: cloudLabel }}
               trigger="click"
             >
-              {renderStatusButton({
-                buttonClassName,
-                icon:
+              <SyncStatusButton
+                buttonClassName={buttonClassName}
+                icon={
                   cloudState === "disabled"
                     ? "i-lucide:cloud-off"
-                    : "i-lucide:cloud",
-                iconClassName: "size-4",
-                label: cloudLabel,
-                state: cloudState,
-              })}
+                    : "i-lucide:cloud"
+                }
+                iconClassName="size-4"
+                label={cloudLabel}
+                state={cloudState}
+              />
             </Popover>
           </>
         )}
       </div>
 
       {isAndroid ? (
-        <>
-          <MobileSheet
-            extra={
-              <div className="flex items-center gap-0.5">
-                {renderedDetailsTarget === "lan" ? (
-                  <>
-                    <Button
-                      aria-label={t("syncStatus.lan.reconnectAll")}
-                      disabled={
-                        !status?.lanEnabled ||
-                        !status?.peers.length ||
-                        reconnectingKey !== null
-                      }
-                      icon={<i className="i-lucide:refresh-cw size-4" />}
-                      loading={reconnectingKey === "all"}
-                      onClick={handleReconnectAll}
-                      type="text"
-                    />
-                    <Button
-                      aria-label={t("syncStatus.lan.detailsTitle")}
-                      disabled={!status?.lanEnabled || !status?.paired}
-                      icon={<i className="i-lucide:info size-4" />}
-                      onClick={handleOpenLanDetailsWindow}
-                      type="text"
-                    />
-                  </>
-                ) : (
-                  <Button
-                    aria-label={t("syncStatus.cloud.reconnect")}
-                    disabled={
-                      !cloudSpaceKey ||
-                      cloudState === "connecting" ||
-                      reconnectingKey !== null
-                    }
-                    icon={<i className="i-lucide:refresh-cw size-4" />}
-                    loading={reconnectingKey === "cloud"}
-                    onClick={handleReconnectCloud}
-                    type="text"
-                  />
-                )}
-                <Button
-                  aria-label={t("syncStatus.actions.openSettings")}
-                  icon={<i className="i-lucide:settings size-4" />}
-                  onClick={handleOpenSettings}
-                  type="text"
-                />
-              </div>
-            }
-            icon={
-              <span
-                className={cn(
-                  "flex size-8 items-center justify-center rounded-2.5",
-                  channelBadgeClassName(
-                    renderedDetailsTarget === "lan" ? lanState : cloudState,
-                  ),
-                )}
-              >
-                <i
-                  className={cn(
-                    "size-4",
-                    renderedDetailsTarget === "lan"
-                      ? lanState === "disabled"
-                        ? "i-lucide:wifi-off"
-                        : "i-lucide:wifi"
-                      : cloudState === "disabled"
-                        ? "i-lucide:cloud-off"
-                        : "i-lucide:cloud",
-                  )}
-                />
-              </span>
-            }
-            onClose={handleCloseDetails}
-            open={detailsTarget !== null}
-            subtitle={
-              renderedDetailsTarget === "lan"
-                ? t(`syncStatus.lan.${lanState}`)
-                : t(`syncStatus.cloud.${cloudState}`)
-            }
-            title={
-              renderedDetailsTarget === "lan"
-                ? t("syncStatus.lan.title")
-                : t("syncStatus.cloud.title")
-            }
-          >
-            <div className="space-y-3">
-              <div className="flex items-center gap-1 rounded-3 bg-ant-fill-tertiary p-1">
-                <button
-                  aria-pressed={renderedDetailsTarget === "lan"}
-                  className={cn(
-                    "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2 border-0 py-1.5 text-xs transition-colors",
-                    {
-                      "bg-ant-container font-medium text-ant-text shadow-xs":
-                        renderedDetailsTarget === "lan",
-                      "bg-transparent text-ant-secondary":
-                        renderedDetailsTarget !== "lan",
-                    },
-                  )}
-                  onClick={handleOpenLanDetails}
-                  type="button"
-                >
-                  <i className="i-lucide:wifi size-3.5" />
-                  <span>{t("syncStatus.lan.title")}</span>
-                </button>
-                <button
-                  aria-pressed={renderedDetailsTarget === "cloud"}
-                  className={cn(
-                    "flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2 border-0 py-1.5 text-xs transition-colors",
-                    {
-                      "bg-ant-container font-medium text-ant-text shadow-xs":
-                        renderedDetailsTarget === "cloud",
-                      "bg-transparent text-ant-secondary":
-                        renderedDetailsTarget !== "cloud",
-                    },
-                  )}
-                  onClick={handleOpenCloudDetails}
-                  type="button"
-                >
-                  <i className="i-lucide:cloud size-3.5" />
-                  <span>{t("syncStatus.cloud.title")}</span>
-                </button>
-              </div>
-
-              {renderedDetailsTarget === "lan" ? lanDetails : cloudDetails}
-            </div>
-          </MobileSheet>
-
-          <CloudDevicesDrawer onClose={handleCloseDevices} open={devicesOpen} />
-          <CloudRecordsDrawer onClose={handleCloseRecords} open={recordsOpen} />
-
-          <MobilePageDrawer
-            extra={
-              renderedAndroidSecondary === "lan-details" ? (
-                <Button
-                  aria-label={t("syncStatus.lan.reconnectAll")}
-                  disabled={
-                    !status?.lanEnabled ||
-                    !status?.peers.length ||
-                    reconnectingKey !== null
-                  }
-                  icon={<i className="i-lucide:refresh-cw size-4" />}
-                  loading={reconnectingKey === "all"}
-                  onClick={handleReconnectAll}
-                  type="text"
-                />
-              ) : (
-                <Button
-                  aria-label={t("syncStatus.cloud.reconnect")}
-                  disabled={
-                    !cloudSpaceKey ||
-                    cloudState === "connecting" ||
-                    reconnectingKey !== null
-                  }
-                  icon={<i className="i-lucide:refresh-cw size-4" />}
-                  loading={reconnectingKey === "cloud"}
-                  onClick={handleReconnectCloud}
-                  type="text"
-                />
-              )
-            }
-            onClose={handleCloseAndroidSecondary}
-            open={androidSecondary !== null}
-            title={
-              renderedAndroidSecondary === "lan-details"
-                ? t("syncStatus.lan.detailsTitle")
-                : t("syncStatus.actions.moreInfo")
-            }
-          >
-            {renderedAndroidSecondary === "lan-details" ? (
-              <LanNetworkDetailsContent
-                onOpenSettings={handleOpenSettings}
-                onReconnect={handleReconnect}
-                reconnectingKey={reconnectingKey}
-                status={status}
-              />
-            ) : (
-              <CloudNetworkDetailsContent
-                onOpenSettings={handleOpenSettings}
-                status={status}
-              />
-            )}
-          </MobilePageDrawer>
-        </>
+        <SyncMobileSheets
+          androidSecondary={controller.androidSecondary}
+          cloudDetails={cloudDetails}
+          cloudSpaceKey={controller.cloudSpaceKey}
+          cloudState={cloudState}
+          detailsTarget={detailsTarget}
+          devicesOpen={controller.devicesOpen}
+          lanDetails={lanDetails}
+          lanState={lanState}
+          onCloseAndroidSecondary={controller.handleCloseAndroidSecondary}
+          onCloseDetails={controller.handleCloseDetails}
+          onCloseDevices={controller.handleCloseDevices}
+          onCloseRecords={controller.handleCloseRecords}
+          onOpenCloudDetails={controller.handleOpenCloudDetails}
+          onOpenLanDetails={controller.handleOpenLanDetails}
+          onOpenLanDetailsWindow={controller.handleOpenLanDetailsWindow}
+          onOpenSettings={controller.handleOpenSettings}
+          onReconnect={controller.handleReconnect}
+          onReconnectAll={controller.handleReconnectAll}
+          onReconnectCloud={controller.handleReconnectCloud}
+          reconnectingKey={reconnectingKey}
+          recordsOpen={controller.recordsOpen}
+          renderedAndroidSecondary={controller.renderedAndroidSecondary}
+          renderedDetailsTarget={controller.renderedDetailsTarget}
+          status={status}
+        />
       ) : null}
     </>
   );
 };
-
-interface StatusButtonOptions {
-  buttonClassName: string;
-  icon: string;
-  iconClassName: string;
-  label: string;
-  onClick?: MouseEventHandler<HTMLButtonElement>;
-  state: SyncChannelState;
-}
-
-/** 渲染局域网与云端状态按钮。 */
-function renderStatusButton(options: StatusButtonOptions): ReactElement {
-  const { buttonClassName, icon, iconClassName, label, onClick, state } =
-    options;
-  const showErrorDot = state === "error" || state === "degraded";
-
-  return (
-    <button
-      aria-label={label}
-      className={cn(
-        "relative flex cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-colors hover:bg-ant-fill-tertiary",
-        buttonClassName,
-        channelTextClassName(state),
-      )}
-      onClick={onClick}
-      type="button"
-    >
-      <i
-        className={cn(
-          icon,
-          iconClassName,
-          state === "connecting" && "animate-pulse",
-        )}
-      />
-      {showErrorDot ? (
-        <span
-          className={cn(
-            "absolute top-1 right-1 size-1.5 rounded-full",
-            state === "error" ? "bg-ant-error" : "bg-ant-warning",
-          )}
-        />
-      ) : null}
-    </button>
-  );
-}
 
 export default SyncStatusIcons;

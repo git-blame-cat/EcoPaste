@@ -14,11 +14,11 @@ use image::imageops::FilterType;
 use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use tauri::AppHandle;
 
+pub use crate::core::storage_policy::MAX_APP_ICON_BYTES;
 use crate::core::Result;
 
 const APP_ICONS_DIR: &str = "app-icons";
 pub const APP_ICON_SIZE: u32 = 128;
-pub const MAX_APP_ICON_BYTES: usize = 256 * 1024;
 const LEGACY_APP_ICON_SIZE: u32 = 64;
 const MAX_SOURCE_ICON_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SOURCE_ICON_DIMENSION: u32 = 4096;

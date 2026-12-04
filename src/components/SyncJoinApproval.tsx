@@ -1,4 +1,3 @@
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useMount, useUnmount } from "ahooks";
 import type { FC } from "react";
@@ -13,16 +12,24 @@ import {
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useCloseAppOverlay } from "@/hooks/useCloseAppOverlay";
+import { useTauriListen } from "@/hooks/useTauriListen";
 import { getModalApi } from "@/utils/feedback";
 import { isTauri } from "@/utils/is";
 import { log } from "@/utils/log";
 
 /** Presents encrypted LAN join requests even when the sync settings page is closed. */
 const SyncJoinApproval: FC = () => {
+  if (isTauri && getCurrentWebviewWindow().label !== WINDOW_LABEL.CLIPBOARD) {
+    return null;
+  }
+
+  return <SyncJoinApprovalListener />;
+};
+
+const SyncJoinApprovalListener: FC = () => {
   const { t } = useTranslation("preferences");
   const activeRef = useRef(new Set<string>());
   const dialogsRef = useRef(new Map<string, { destroy: () => void }>());
-  const unlistenRef = useRef<null | (() => void)>(null);
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   function closeRequests() {
@@ -100,19 +107,17 @@ const SyncJoinApproval: FC = () => {
     timersRef.current.add(timer);
   }
 
+  useTauriListen<IncomingJoinRequest>(
+    TAURI_EVENT.SYNC_JOIN_REQUESTED,
+    (event) => {
+      void showRequest(event.payload);
+    },
+  );
+
   async function initialize() {
-    if (isTauri && getCurrentWebviewWindow().label !== WINDOW_LABEL.CLIPBOARD) {
-      return;
-    }
     try {
       const requests = await listIncomingSyncJoinRequests();
       for (const request of requests) await showRequest(request);
-      unlistenRef.current = await listen<IncomingJoinRequest>(
-        TAURI_EVENT.SYNC_JOIN_REQUESTED,
-        (event) => {
-          void showRequest(event.payload);
-        },
-      );
     } catch (error) {
       log.error("initialize LAN join approval failed", error);
     }
@@ -123,7 +128,6 @@ const SyncJoinApproval: FC = () => {
   });
 
   useUnmount(() => {
-    unlistenRef.current?.();
     for (const timer of timersRef.current) clearTimeout(timer);
     for (const dialog of dialogsRef.current.values()) dialog.destroy();
     dialogsRef.current.clear();

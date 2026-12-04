@@ -23,11 +23,7 @@ pub(crate) async fn lock() -> MutexGuard<'static, ()> {
     LOCK.lock().await
 }
 
-#[derive(Default)]
-pub(crate) struct CleanupStats {
-    pub files: u64,
-    pub bytes: u64,
-}
+pub(crate) use crate::core::storage_policy::CleanupStats;
 
 /// The caller holds `lock()` until both file creation and record persistence have finished.
 pub(crate) async fn cleanup_locked(pool: &SqlitePool, root: PathBuf) -> Result<CleanupStats> {
@@ -44,7 +40,7 @@ pub(crate) async fn cleanup_locked(pool: &SqlitePool, root: PathBuf) -> Result<C
         .flat_map(|content| content.lines())
         .map(|path| resolve_path(root.parent().unwrap_or(&root), path))
         .collect::<Result<_>>()?;
-    tauri::async_runtime::spawn_blocking(move || clean_paths(&root, &references)).await?
+    tokio::task::spawn_blocking(move || clean_paths(&root, &references)).await?
 }
 
 /// Reclaims both locally imported attachments and materialized synchronized files.
@@ -75,7 +71,7 @@ async fn cleanup_sync_files_locked(pool: &SqlitePool, root: PathBuf) -> Result<C
         .flat_map(|content| content.lines())
         .map(|path| resolve_path(root.parent().unwrap_or(&root), path))
         .collect::<Result<_>>()?;
-    tauri::async_runtime::spawn_blocking(move || clean_sync_files(&root, &references)).await?
+    tokio::task::spawn_blocking(move || clean_sync_files(&root, &references)).await?
 }
 
 /// Walks children before parents without following symlinks, retaining files referenced by any row.

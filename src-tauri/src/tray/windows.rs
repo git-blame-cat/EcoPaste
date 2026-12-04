@@ -4,6 +4,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::os::windows::ffi::OsStrExt;
 
 use tauri::image::Image;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent};
 use tauri::AppHandle;
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
@@ -12,6 +13,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 use windows_registry::CURRENT_USER;
+
+use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
 
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
@@ -195,5 +198,20 @@ pub(super) fn spawn_theme_watcher(app: AppHandle, tray_id: &'static str, initial
 
     if let Err(err) = result {
         log::warn!("spawn tray theme watcher failed: {err}");
+    }
+}
+
+/// Windows 左键单击托盘图标时显示剪贴板窗口。
+pub(super) fn handle_tray_icon_event(tray: &TrayIcon, event: &TrayIconEvent) {
+    if let TrayIconEvent::Click {
+        button: MouseButton::Left,
+        button_state: MouseButtonState::Up,
+        ..
+    } = event
+    {
+        let app = tray.app_handle().clone();
+        if let Err(err) = window::show_window(&app, CLIPBOARD_WINDOW_LABEL) {
+            log::error!("tray left-click show main failed: {err:?}");
+        }
     }
 }

@@ -1,11 +1,9 @@
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -16,8 +14,8 @@ use crate::core::Result;
 use crate::db::DatabaseState;
 use crate::settings::Settings;
 
-const SETTINGS_UPDATED_EVENT: &str = "settings://updated";
-const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
+const SETTINGS_UPDATED_EVENT: &str = crate::core::events::SETTINGS_UPDATED;
+const CLIPBOARD_UPDATED_EVENT: &str = crate::core::events::CLIPBOARD_UPDATED;
 const STORAGE_CONTENT_DIRS: [&str; 4] = ["db", "resources", "config", "state"];
 const CUSTOM_STORAGE_CONTAINER_DIR: &str = "EcoPasteData";
 
@@ -122,8 +120,8 @@ pub async fn clean_resource_cache(
     let _files_guard = shared_files::lock().await;
     let pool = db.pool().await;
     let resources_dir = crate::core::paths::resources_dir(&app)?;
-    let app_icon_files = referenced_app_icon_files(&pool).await?;
-    let file_icon_files = referenced_file_icon_files(&pool).await?;
+    let app_icon_files = crate::db::apps::list_referenced_icon_files(&pool).await?;
+    let file_icon_files = crate::db::file_icons::list_referenced_icon_files(&pool).await?;
 
     let mut removed = shared_files::cleanup_resources_locked(&pool, resources_dir.clone()).await?;
     let images = reclaim_unreferenced_images(&pool, &resources_dir).await?;
@@ -280,7 +278,7 @@ async fn switch_storage_location(
 
     let settings = rebase_storage_states(&app).await?;
     if let Some(manager) = sync.as_ref() {
-        manager.reconcile_after_storage_replacement(&app)?;
+        manager.reconcile_after_storage_replacement()?;
     }
     let app_for_remove = app.clone();
     let current_for_remove = current.clone();
@@ -426,7 +424,8 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 }
 
 async fn rebase_storage_states(app: &AppHandle) -> Result<Settings> {
-    let settings = app.state::<crate::settings::SettingsStore>().rebase(app)?;
+    let settings =
+        crate::settings::rebase(app, app.state::<crate::settings::SettingsStore>().inner())?;
     app.state::<crate::window::WindowStateStore>().rebase(app)?;
     app.state::<crate::clipboard::ImageStore>().rebase(app)?;
     app.state::<crate::clipboard::AppIconStore>().rebase(app)?;
@@ -478,28 +477,6 @@ impl Drop for WatcherPauseRestore {
             pause.set_paused(self.previous);
         }
     }
-}
-
-/// 查询仍被来源应用引用的应用图标文件名。
-async fn referenced_app_icon_files(pool: &SqlitePool) -> Result<HashSet<String>> {
-    let rows = sqlx::query_scalar::<_, String>(
-        "SELECT DISTINCT icon_file FROM clipboard_apps WHERE icon_file IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await
-    .context("failed to query referenced app icon files")?;
-
-    Ok(rows.into_iter().collect())
-}
-
-/// 查询仍被文件类型图标索引引用的文件名。
-async fn referenced_file_icon_files(pool: &SqlitePool) -> Result<HashSet<String>> {
-    let rows = sqlx::query_scalar::<_, String>("SELECT DISTINCT icon_file FROM file_type_icons")
-        .fetch_all(pool)
-        .await
-        .context("failed to query referenced file icon files")?;
-
-    Ok(rows.into_iter().collect())
 }
 
 /// 统计 SQLite 主文件与 WAL / SHM sidecar，反映真实数据库占用。

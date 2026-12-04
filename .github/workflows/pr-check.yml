@@ -102,6 +102,9 @@ jobs:
       - name: TypeScript
         run: pnpm tsc
 
+      - name: Architecture Check
+        run: pnpm arch:check
+
   backend:
     name: Rust Check
     needs: changes
@@ -137,10 +140,14 @@ jobs:
       - name: Check Tauri icons
         run: pnpm icons:check
 
+      - name: Architecture Check
+        run: pnpm arch:check
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
+          cache-workspace-crates: true
           workspaces: src-tauri
 
       - name: Rust fmt
@@ -149,4 +156,4 @@ jobs:
 
       - name: Rust clippy
         working-directory: src-tauri
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings

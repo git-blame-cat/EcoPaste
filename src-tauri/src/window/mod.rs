@@ -1,3 +1,4 @@
+mod build;
 pub mod lifecycle;
 pub(super) mod position;
 pub mod preview;
@@ -8,16 +9,24 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+pub use build::{
+    build_cloud_details_window, build_cloud_devices_window, build_cloud_records_window,
+    build_lan_details_window, build_onboarding_window, build_preference_window,
+    build_update_window,
+};
 #[cfg(target_os = "macos")]
 pub use macos::handle_reopen;
 pub use state::WindowStateStore;
+
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "windows")]
+use windows as platform;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window};
-#[cfg(not(target_os = "android"))]
-use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 use crate::core::Result;
 use crate::settings::{SettingsStore, WindowPosition};
@@ -33,7 +42,7 @@ pub const CLOUD_DETAILS_WINDOW_LABEL: &str = "cloud-details";
 pub const LAN_DETAILS_WINDOW_LABEL: &str = "lan-details";
 
 /// 偏好页定位高亮事件。前端收到后切到目标设置项所在分类并滚动高亮。
-const PREFERENCE_HIGHLIGHT_EVENT: &str = "preference://highlight-setting";
+const PREFERENCE_HIGHLIGHT_EVENT: &str = crate::core::events::PREFERENCE_HIGHLIGHT_SETTING;
 
 /// 偏好窗口重建前暂存的高亮目标设置项。
 ///
@@ -54,6 +63,78 @@ struct PreferenceHighlightPayload {
 static CLIPBOARD_WINDOW_PINNED: AtomicBool = AtomicBool::new(false);
 /// 剪贴板窗口自动隐藏的临时暂停状态，用于系统文件选择等会短暂转移焦点的原生交互。
 static CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+mod platform {
+    use tauri::{AppHandle, Manager};
+
+    use crate::core::Result;
+
+    pub(super) fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
+        if cfg!(target_os = "android") {
+            if let Some(w) = app_handle.get_webview_window(label) {
+                w.show().map_err(|e| anyhow::anyhow!(e).into())
+            } else {
+                Ok(())
+            }
+        } else {
+            super::get_window(app_handle, label)
+                .and_then(|w| w.show().map_err(|e| anyhow::anyhow!(e).into()))
+        }
+    }
+
+    pub(super) fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
+        if cfg!(target_os = "android") {
+            if let Some(w) = app_handle.get_webview_window(label) {
+                w.hide().map_err(|e| anyhow::anyhow!(e).into())
+            } else {
+                Ok(())
+            }
+        } else {
+            super::get_window(app_handle, label)
+                .and_then(|w| w.hide().map_err(|e| anyhow::anyhow!(e).into()))
+        }
+    }
+
+    pub(super) fn show_taskbar_icon(_app_handle: &AppHandle, _visible: bool) -> Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn raise_visible_update_window(_app_handle: &AppHandle) -> Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn prepare_clipboard_window_hide(_app_handle: &AppHandle) {}
+
+    pub(super) fn set_clipboard_window_editing(
+        _app_handle: &AppHandle,
+        _editing: bool,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn prepare_clipboard_search_handoff(
+        _app_handle: &AppHandle,
+        _session_id: u64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    pub(super) fn confirm_clipboard_search_handoff(
+        _app_handle: &AppHandle,
+        _session_id: u64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    pub(super) fn cancel_clipboard_search_handoff(
+        _app_handle: &AppHandle,
+        _session_id: Option<u64>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+}
+
 /// 返回用户是否显式固定剪贴板窗口；复制后隐藏等路径仍需读取这个用户态开关。
 pub fn is_clipboard_window_pinned() -> bool {
     CLIPBOARD_WINDOW_PINNED.load(Ordering::Relaxed)
@@ -77,56 +158,28 @@ pub fn set_clipboard_window_auto_hide_suspended(suspended: bool) {
 }
 
 pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    return windows::set_clipboard_window_editing(app_handle, editing);
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app_handle, editing);
-        Ok(())
-    }
+    platform::set_clipboard_window_editing(app_handle, editing)
 }
 
 pub fn prepare_clipboard_search_handoff(app_handle: &AppHandle, session_id: u64) -> Result<bool> {
-    #[cfg(target_os = "windows")]
-    return windows::prepare_clipboard_search_handoff(app_handle, session_id);
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app_handle, session_id);
-        Ok(false)
-    }
+    platform::prepare_clipboard_search_handoff(app_handle, session_id)
 }
 
 pub fn confirm_clipboard_search_handoff(app_handle: &AppHandle, session_id: u64) -> Result<bool> {
-    #[cfg(target_os = "windows")]
-    return windows::confirm_clipboard_search_handoff(app_handle, session_id);
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app_handle, session_id);
-        Ok(false)
-    }
+    platform::confirm_clipboard_search_handoff(app_handle, session_id)
 }
 
 pub fn cancel_clipboard_search_handoff(
     app_handle: &AppHandle,
     session_id: Option<u64>,
 ) -> Result<bool> {
-    #[cfg(target_os = "windows")]
-    return windows::cancel_clipboard_search_handoff(app_handle, session_id);
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app_handle, session_id);
-        Ok(false)
-    }
+    platform::cancel_clipboard_search_handoff(app_handle, session_id)
 }
 
 /// 剪贴板窗口显隐变化事件。前端用以做默认聚焦 / 自动清空搜索等 UI 副作用。
 /// 由 [`show_window`] / [`hide_window`] 在统一入口处向对应窗口发出，平台一致，
 /// 不依赖 `tauri://focus` / `tauri://blur`（Windows 剪贴板窗口 `focusable: false` 不可靠）。
-const WINDOW_VISIBILITY_EVENT: &str = "window://visibility";
+const WINDOW_VISIBILITY_EVENT: &str = crate::core::events::WINDOW_VISIBILITY;
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,19 +233,7 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    let result = macos::show_window(app_handle, label);
-    #[cfg(target_os = "windows")]
-    let result = windows::show_window(app_handle, label);
-    #[cfg(target_os = "android")]
-    let result = if let Some(w) = app_handle.get_webview_window(label) {
-        w.show().map_err(|e| anyhow::anyhow!(e).into())
-    } else {
-        Ok(())
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
-    let result =
-        get_window(app_handle, label).and_then(|w| w.show().map_err(|e| anyhow::anyhow!(e).into()));
+    let result = platform::show_window(app_handle, label);
 
     if result.is_ok() && !delays_clipboard_visibility_event(label) {
         if label == CLIPBOARD_WINDOW_LABEL {
@@ -211,26 +252,8 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 }
 
 /// 唤出 EcoPaste 时找回已打开的更新窗口，不重建窗口或重置更新状态。
-#[cfg(not(target_os = "android"))]
 pub(super) fn raise_visible_update_window(app_handle: &AppHandle) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    return macos::set_update_window_foreground(app_handle, true);
-
-    #[cfg(target_os = "windows")]
-    {
-        windows::set_update_window_foreground(app_handle, true)?;
-        if let Some(window) = app_handle.get_webview_window(UPDATE_WINDOW_LABEL) {
-            if window.is_visible().unwrap_or(false) {
-                window.set_focus().map_err(|err| anyhow::anyhow!(err))?;
-            }
-        }
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "android")]
-fn raise_visible_update_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
+    platform::raise_visible_update_window(app_handle)
 }
 
 /// macOS 剪贴板窗口有延迟 show，visibility 需等 NSPanel 真的显示后再 emit。
@@ -241,9 +264,7 @@ fn delays_clipboard_visibility_event(label: &str) -> bool {
 /// 主剪贴板窗口隐藏前立即收起依附于它的独立预览与菜单窗口。
 fn prepare_clipboard_window_hide(app_handle: &AppHandle) {
     preview::suppress_for_clipboard_hide(app_handle);
-
-    #[cfg(target_os = "windows")]
-    crate::menu::context_window::hide(app_handle);
+    platform::prepare_clipboard_window_hide(app_handle);
 }
 
 pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
@@ -256,19 +277,7 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         prepare_clipboard_window_hide(app_handle);
     }
 
-    #[cfg(target_os = "macos")]
-    let result = macos::hide_window(app_handle, label);
-    #[cfg(target_os = "windows")]
-    let result = windows::hide_window(app_handle, label);
-    #[cfg(target_os = "android")]
-    let result = if let Some(w) = app_handle.get_webview_window(label) {
-        w.hide().map_err(|e| anyhow::anyhow!(e).into())
-    } else {
-        Ok(())
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
-    let result =
-        get_window(app_handle, label).and_then(|w| w.hide().map_err(|e| anyhow::anyhow!(e).into()));
+    let result = platform::hide_window(app_handle, label);
 
     if result.is_ok() {
         emit_visibility(app_handle, label, false);
@@ -291,15 +300,7 @@ pub fn toggle_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 }
 
 pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    return macos::show_taskbar_icon(app_handle, visible);
-    #[cfg(target_os = "windows")]
-    return windows::show_taskbar_icon(app_handle, visible);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (app_handle, visible);
-        Ok(())
-    }
+    platform::show_taskbar_icon(app_handle, visible)
 }
 
 pub fn position_window(app_handle: &AppHandle, label: &str, pos: WindowPosition) -> Result<()> {
@@ -374,221 +375,6 @@ pub fn intercept_close_request(window: &Window) -> bool {
         lifecycle::on_hidden(window.app_handle(), window.label(), "close");
     }
     true
-}
-
-#[cfg(target_os = "android")]
-pub fn build_preference_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-pub fn build_update_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-pub fn build_onboarding_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-pub fn build_cloud_devices_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-pub fn build_cloud_records_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-pub fn build_cloud_details_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "android")]
-pub fn build_lan_details_window(_app_handle: &AppHandle) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(not(target_os = "android"))]
-fn build_secondary_window(
-    app_handle: &AppHandle,
-    label: &str,
-    route: &str,
-    title: &str,
-    size: (f64, f64),
-    min_size: (f64, f64),
-) -> Result<()> {
-    if app_handle.get_webview_window(label).is_some() {
-        return Ok(());
-    }
-
-    let builder = WebviewWindowBuilder::new(app_handle, label, WebviewUrl::App(route.into()))
-        .title(title)
-        .inner_size(size.0, size.1)
-        .min_inner_size(min_size.0, min_size.1)
-        .center()
-        .maximizable(false)
-        .skip_taskbar(true)
-        .accept_first_mouse(true)
-        .disable_drag_drop_handler()
-        .visible(false);
-
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
-
-    builder
-        .build()
-        .map_err(|err| anyhow::anyhow!("build window {label}: {err}"))?;
-
-    Ok(())
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需重建 preference 窗口。preference 不再由 Tauri 配置预创建（改为 `DestroyWhenIdle`），
-/// 故所有选项必须在此用 builder 完整复刻原 `tauri.conf.json` 声明，否则重建后行为漂移。
-///
-/// 建窗后保持 `visible: false`：由 [`show_window`] 统一走恢复几何 + 平台 show 流程，
-/// 与其它窗口的显示路径一致。
-pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
-    build_secondary_window(
-        app_handle,
-        PREFERENCE_WINDOW_LABEL,
-        "index.html/#/preference",
-        "EcoPaste Preference",
-        (960.0, 600.0),
-        (960.0, 600.0),
-    )
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需创建或重建云端设备弹窗窗口。
-pub fn build_cloud_devices_window(app_handle: &AppHandle) -> Result<()> {
-    build_secondary_window(
-        app_handle,
-        CLOUD_DEVICES_WINDOW_LABEL,
-        "index.html/#/cloud-devices",
-        "EcoPaste Cloud Devices",
-        (540.0, 560.0),
-        (420.0, 400.0),
-    )
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需创建或重建云端剪贴板记录弹窗窗口。
-pub fn build_cloud_records_window(app_handle: &AppHandle) -> Result<()> {
-    build_secondary_window(
-        app_handle,
-        CLOUD_RECORDS_WINDOW_LABEL,
-        "index.html/#/cloud-records",
-        "EcoPaste Cloud Records",
-        (580.0, 620.0),
-        (440.0, 420.0),
-    )
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需创建或重建云端节点与网络详情弹窗窗口。
-pub fn build_cloud_details_window(app_handle: &AppHandle) -> Result<()> {
-    build_secondary_window(
-        app_handle,
-        CLOUD_DETAILS_WINDOW_LABEL,
-        "index.html/#/cloud-details",
-        "EcoPaste Cloud Details",
-        (500.0, 520.0),
-        (400.0, 380.0),
-    )
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需创建或重建局域网节点与设备详情弹窗窗口。
-pub fn build_lan_details_window(app_handle: &AppHandle) -> Result<()> {
-    build_secondary_window(
-        app_handle,
-        LAN_DETAILS_WINDOW_LABEL,
-        "index.html/#/lan-details",
-        "EcoPaste LAN Details",
-        (520.0, 540.0),
-        (400.0, 400.0),
-    )
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需创建软件更新窗口。更新流程由 Rust updater 命令驱动，窗口只负责渲染状态。
-pub fn build_update_window(app_handle: &AppHandle) -> Result<()> {
-    if app_handle.get_webview_window(UPDATE_WINDOW_LABEL).is_some() {
-        return Ok(());
-    }
-
-    let builder = WebviewWindowBuilder::new(
-        app_handle,
-        UPDATE_WINDOW_LABEL,
-        WebviewUrl::App("index.html/#/update".into()),
-    )
-    .title("EcoPaste Update")
-    .inner_size(520.0, 230.0)
-    .min_inner_size(520.0, 230.0)
-    .center()
-    .maximizable(false)
-    .resizable(false)
-    .minimizable(false)
-    .visible_on_all_workspaces(true)
-    .skip_taskbar(false)
-    .accept_first_mouse(true)
-    .disable_drag_drop_handler()
-    .decorations(true)
-    .transparent(false)
-    .visible(false);
-
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
-
-    let window = builder
-        .build()
-        .map_err(|err| anyhow::anyhow!("build update window: {err}"))?;
-
-    #[cfg(target_os = "windows")]
-    windows::configure_update_window(&window)?;
-    #[cfg(not(target_os = "windows"))]
-    let _ = window;
-
-    Ok(())
-}
-
-#[cfg(not(target_os = "android"))]
-/// 按需创建首次启动引导窗口。引导窗口始终无边框、深色 UI、打开时居中。
-pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
-    if app_handle
-        .get_webview_window(ONBOARDING_WINDOW_LABEL)
-        .is_some()
-    {
-        return Ok(());
-    }
-
-    WebviewWindowBuilder::new(
-        app_handle,
-        ONBOARDING_WINDOW_LABEL,
-        WebviewUrl::App("index.html/#/onboarding".into()),
-    )
-    .title("EcoPaste Onboarding")
-    .inner_size(900.0, 600.0)
-    .center()
-    .resizable(false)
-    .maximizable(false)
-    .decorations(false)
-    .transparent(true)
-    .accept_first_mouse(true)
-    .disable_drag_drop_handler()
-    .visible(false)
-    .build()
-    .map_err(|err| anyhow::anyhow!("build onboarding window: {err}"))?;
-
-    Ok(())
 }
 
 /// 创建并显示首次启动引导窗口。

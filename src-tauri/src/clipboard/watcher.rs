@@ -25,7 +25,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::app_store::AppIconStore;
 use super::apps_registry::AppsRegistry;
 use super::fingerprint::{ClipboardFingerprint, ClipboardFingerprintState, ClipboardObservation};
-use super::ingest::{build_item_with_settings, calculate_current_file_item_size};
+use super::ingest::build_item_with_settings;
 #[cfg(not(target_os = "android"))]
 use super::read::ClipboardReader;
 use super::sound;
@@ -34,12 +34,12 @@ use super::source;
 use super::source::FrontmostApp;
 use super::storage::ImageStore;
 use crate::db::apps::upsert_app;
-use crate::db::items::{file_items_missing_size, fill_file_item_size, UpsertResult};
+use crate::db::items::UpsertResult;
 use crate::db::models::{ClipboardApp, ClipboardItem, ClipboardKind};
 use crate::settings::SettingsStore;
 
 /// 剪贴板更新事件名。前端监听此事件后增量刷新 / 重新拉取列表。
-pub const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
+pub use crate::core::events::CLIPBOARD_UPDATED as CLIPBOARD_UPDATED_EVENT;
 
 /// macOS 正常监听的 changeCount 采样间隔，暂停期间由条件变量等待恢复。
 /// Windows 使用事件驱动（WM_CLIPBOARDUPDATE），此值被忽略。
@@ -242,7 +242,7 @@ pub async fn persist_and_notify(
     source_app: Option<&ClipboardApp>,
     observation: Option<ClipboardObservation>,
 ) -> crate::core::Result<UpsertResult> {
-    let sync_options = crate::sync::should_stage_local_item(app, item)
+    let sync_options = crate::sync_host::should_stage_local_item(app, item)
         .then_some(crate::db::sync_items::ContentSyncOptions::default());
     persist_and_notify_with_sync(app, pool, item, source_app, observation, sync_options).await
 }
@@ -281,11 +281,11 @@ pub(crate) async fn persist_and_notify_with_sync(
     item_to_write.id = result.id.clone();
     if item_to_write.kind == ClipboardKind::Files && item_to_write.size.is_none() {
         if stage_sync {
-            crate::sync::enqueue_local_item(app, item_to_write.clone(), observation);
+            crate::sync_host::enqueue_local_item(app, item_to_write.clone(), observation);
         }
-        resolve_file_size_and_enqueue(app, pool, item_to_write, stage_sync);
+        super::watcher_size::resolve_file_size_and_enqueue(app, pool, item_to_write, stage_sync);
     } else if stage_sync {
-        crate::sync::enqueue_local_item(app, item_to_write, observation);
+        crate::sync_host::enqueue_local_item(app, item_to_write, observation);
     }
     Ok(result)
 }
@@ -309,138 +309,6 @@ pub(super) fn notify_clipboard_updated(
     }
     #[cfg(target_os = "android")]
     crate::commands::android::notify_overlay_clipboard_changed();
-}
-
-/// 目录递归统计在阻塞线程池执行；完成前记录已可见，但不会用未知大小启动自动同步。
-fn resolve_file_size_and_enqueue(
-    app: &AppHandle,
-    pool: &SqlitePool,
-    mut item: ClipboardItem,
-    staged_for_sync: bool,
-) {
-    let app = app.clone();
-    let pool = pool.clone();
-    tauri::async_runtime::spawn(async move {
-        let resources = match crate::core::paths::resources_dir(&app) {
-            Ok(resources) => resources,
-            Err(error) => {
-                log::warn!("resolve clipboard resource directory failed: {error:#}");
-                return;
-            }
-        };
-        let size = match calculate_current_file_item_size(&pool, &item, &resources).await {
-            Ok(Some(size)) => size,
-            Ok(None) => {
-                if staged_for_sync {
-                    let _ = crate::db::sync_items::cancel_content_prep_for_item(
-                        &pool,
-                        &item.id,
-                        &item.source_revision,
-                    )
-                    .await;
-                    crate::sync::notify_local_item_ready(&app);
-                }
-                return;
-            }
-            Err(error) => {
-                log::warn!("calculate clipboard file size failed: {error:#}");
-                if staged_for_sync {
-                    let _ = crate::db::sync_items::cancel_content_prep_for_item(
-                        &pool,
-                        &item.id,
-                        &item.source_revision,
-                    )
-                    .await;
-                    crate::sync::notify_local_item_ready(&app);
-                }
-                return;
-            }
-        };
-        item.size = Some(size);
-        match fill_file_item_size(&pool, &item.id, &item.source_revision, size).await {
-            Ok(true) => {
-                notify_clipboard_updated(&app, &item.id, item.kind, true);
-                if staged_for_sync {
-                    crate::sync::notify_local_item_ready(&app);
-                }
-            }
-            Ok(false) => {
-                if staged_for_sync {
-                    crate::sync::notify_local_item_ready(&app);
-                }
-            }
-            Err(error) => {
-                log::warn!("persist clipboard file size failed: {error:#}");
-                if staged_for_sync {
-                    let _ = crate::db::sync_items::cancel_content_prep_for_item(
-                        &pool,
-                        &item.id,
-                        &item.source_revision,
-                    )
-                    .await;
-                    crate::sync::notify_local_item_ready(&app);
-                }
-            }
-        }
-    });
-}
-
-/// 顺序回填升级前的文件记录；只更新展示元数据，不产生新的同步事件。
-fn spawn_file_size_backfill(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let pool = app.state::<crate::db::DatabaseState>().pool().await;
-        let items = match file_items_missing_size(&pool).await {
-            Ok(items) => items,
-            Err(error) => {
-                log::warn!("load clipboard file size backfill failed: {error:#}");
-                return;
-            }
-        };
-        let candidate_count = items.len();
-        let mut updated_count = 0_usize;
-        let resources = match crate::core::paths::resources_dir(&app) {
-            Ok(resources) => resources,
-            Err(error) => {
-                log::warn!("resolve clipboard resource directory failed: {error:#}");
-                return;
-            }
-        };
-        for item in items {
-            let size = match calculate_current_file_item_size(&pool, &item, &resources).await {
-                Ok(Some(size)) => size,
-                Ok(None) => continue,
-                Err(error) => {
-                    log::debug!(
-                        "skip clipboard file size backfill for {}: {error:#}",
-                        item.id
-                    );
-                    continue;
-                }
-            };
-            match fill_file_item_size(&pool, &item.id, &item.source_revision, size).await {
-                Ok(true) => updated_count += 1,
-                Ok(false) => {}
-                Err(error) => {
-                    log::warn!("persist clipboard file size backfill failed: {error:#}");
-                }
-            }
-        }
-        if updated_count > 0 {
-            if let Err(error) = app.emit(
-                CLIPBOARD_UPDATED_EVENT,
-                json!({
-                    "reconciled": true,
-                }),
-            ) {
-                log::warn!("emit clipboard file size backfill update failed: {error}");
-            }
-            #[cfg(target_os = "android")]
-            crate::commands::android::notify_overlay_clipboard_changed();
-        }
-        log::debug!(
-            "clipboard file size backfill completed: candidates={candidate_count} updated={updated_count}"
-        );
-    });
 }
 
 /// 启动监听：注册 [`ClipboardFingerprintState`] / [`ImageStore`] / [`AppIconStore`] 到 Tauri `State`
@@ -487,7 +355,7 @@ pub fn init(app: &AppHandle) -> crate::core::Result<()> {
         });
     }
 
-    spawn_file_size_backfill(app.clone());
+    super::watcher_size::spawn_file_size_backfill(app.clone());
     #[cfg(not(target_os = "android"))]
     spawn_watch_thread(
         app.clone(),
@@ -753,7 +621,9 @@ impl ClipboardHandler for ClipboardChangeHandler {
             self.fingerprints
                 .commit_observation(&observation, fingerprint.clone());
             if item.kind == ClipboardKind::Image {
-                if settings.sync.enabled && crate::sync::should_stage_local_item(&self.app, &item) {
+                if settings.sync.enabled
+                    && crate::sync_host::should_stage_local_item(&self.app, &item)
+                {
                     self.fingerprints.remember_synced_image(&fingerprint);
                 }
                 Some(observation.with_outbound_image(fingerprint))

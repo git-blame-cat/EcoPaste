@@ -5,8 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ecopaste_sync_protocol::QuotaPolicy;
+use chrono::Utc;
 use serde_json::json;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -17,45 +16,15 @@ use super::shared_files;
 use super::storage::ImageStore;
 use super::watcher::CLIPBOARD_UPDATED_EVENT;
 use crate::core::paths;
+pub(crate) use crate::core::storage_policy::CleanupTrigger;
+use crate::core::storage_policy::{retention_cutoff, StorageQuota};
 use crate::db::items::{cleanup_history, evict_oldest_history, CleanupOutcome};
-use crate::settings::{History, Retention, RetentionUnit, SettingsStore};
+use crate::settings::{History, SettingsStore};
 use crate::sync::SyncManager;
 
-const STORAGE_USAGE_UPDATED_EVENT: &str = "storage://usage-updated";
+const STORAGE_USAGE_UPDATED_EVENT: &str = crate::core::events::STORAGE_USAGE_UPDATED;
 const WRITE_COALESCE: Duration = Duration::from_secs(2);
 const STARTUP_CLEANUP_DELAY: Duration = Duration::from_secs(10);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct StorageQuota {
-    limit_bytes: u64,
-    policy: QuotaPolicy,
-}
-
-impl StorageQuota {
-    fn from_history(history: &History) -> Self {
-        Self {
-            limit_bytes: history.max_storage_bytes,
-            policy: QuotaPolicy::new(
-                history.storage_cleanup_trigger_percent,
-                history.storage_cleanup_target_percent,
-            )
-            .unwrap_or_default(),
-        }
-    }
-
-    fn target_bytes(self) -> u64 {
-        self.policy.target_bytes(self.limit_bytes)
-    }
-
-    fn cleanup_target_bytes(self, used_bytes: u64) -> Option<u64> {
-        self.policy
-            .cleanup_target_bytes(self.limit_bytes, used_bytes)
-    }
-}
-
-pub(crate) fn history_target_bytes(history: &History) -> u64 {
-    StorageQuota::from_history(history).target_bytes()
-}
 
 #[derive(Clone, Copy)]
 struct CapacityPolicy {
@@ -74,12 +43,6 @@ impl CapacityPolicy {
             fallback_interval: Duration::from_secs(u64::from(fallback_minutes) * 60),
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CleanupTrigger {
-    Scheduled,
-    Capacity,
 }
 
 /// Coalesces clipboard writes and checks quiet growth from downloads only with an active limit.
@@ -157,7 +120,7 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
-async fn run_capacity_check(app: &AppHandle, manager: &SyncManager, quota: StorageQuota) {
+async fn run_capacity_check(app: &AppHandle, manager: &Arc<SyncManager>, quota: StorageQuota) {
     match storage_bytes(app).await {
         Ok(bytes) if quota.cleanup_target_bytes(bytes).is_some() => {
             manager
@@ -314,20 +277,4 @@ async fn finish_deletion(
     let images = app.state::<ImageStore>();
     super::cache::reclaim_deleted_images(pool, images.inner(), &outcome.image_files).await?;
     Ok(())
-}
-
-/// `Retention` → 绝对截止时间。`Forever` 或 `value == 0` 表示禁用。
-/// 月份近似按 30 天处理（与前端展示口径一致，不引日历库）。
-pub(crate) fn retention_cutoff(r: &Retention, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    if r.value == 0 {
-        return None;
-    }
-    let dur = match r.unit {
-        RetentionUnit::Forever => return None,
-        RetentionUnit::Hours => ChronoDuration::hours(r.value as i64),
-        RetentionUnit::Days => ChronoDuration::days(r.value as i64),
-        RetentionUnit::Weeks => ChronoDuration::weeks(r.value as i64),
-        RetentionUnit::Months => ChronoDuration::days((r.value as i64) * 30),
-    };
-    Some(now - dur)
 }

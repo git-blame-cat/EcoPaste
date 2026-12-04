@@ -21,7 +21,7 @@ use crate::settings::Language;
 
 /// 前端订阅事件：携带 `{action, itemId}`，由 `List.tsx` 派发到现有处理逻辑。
 #[cfg(target_os = "macos")]
-pub const CLIPBOARD_MENU_ACTION_EVENT: &str = "clipboard://menu-action";
+pub use crate::core::events::CLIPBOARD_MENU_ACTION as CLIPBOARD_MENU_ACTION_EVENT;
 
 /// 与前端 `ClipboardAction` 对齐（`serde(rename_all = "camelCase")`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

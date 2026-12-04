@@ -644,3 +644,34 @@ pub fn make_clipboard_panel_key(app_handle: &AppHandle) -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
     Ok(())
 }
+
+pub(super) fn raise_visible_update_window(app_handle: &AppHandle) -> Result<()> {
+    set_update_window_foreground(app_handle, true)
+}
+
+pub(super) fn prepare_clipboard_window_hide(_app_handle: &AppHandle) {}
+
+pub(super) fn set_clipboard_window_editing(_app_handle: &AppHandle, _editing: bool) -> Result<()> {
+    Ok(())
+}
+
+pub(super) fn prepare_clipboard_search_handoff(
+    _app_handle: &AppHandle,
+    _session_id: u64,
+) -> Result<bool> {
+    Ok(false)
+}
+
+pub(super) fn confirm_clipboard_search_handoff(
+    _app_handle: &AppHandle,
+    _session_id: u64,
+) -> Result<bool> {
+    Ok(false)
+}
+
+pub(super) fn cancel_clipboard_search_handoff(
+    _app_handle: &AppHandle,
+    _session_id: Option<u64>,
+) -> Result<bool> {
+    Ok(false)
+}

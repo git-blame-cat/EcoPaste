@@ -32,8 +32,8 @@ pub const CONTEXT_MENU_WINDOW_LABEL: &str = "context-menu";
 pub const CONTEXT_SUBMENU_WINDOW_LABEL: &str = "context-submenu";
 
 /// 前端订阅事件：菜单窗收到后渲染并 `show`。
-const CONTEXT_MENU_SHOW_EVENT: &str = "context-menu://show";
-const CONTEXT_SUBMENU_SHOW_EVENT: &str = "context-submenu://show";
+const CONTEXT_MENU_SHOW_EVENT: &str = crate::core::events::CONTEXT_MENU_SHOW;
+const CONTEXT_SUBMENU_SHOW_EVENT: &str = crate::core::events::CONTEXT_SUBMENU_SHOW;
 
 // 几何常量（logical px）：跟前端 `ContextMenu` 的 CSS 必须一致，否则 hit-test
 // 与裁切会错位。前端那侧用同名 token 写在 `ContextMenu/index.tsx` 头部。

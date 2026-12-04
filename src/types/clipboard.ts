@@ -114,6 +114,11 @@ export interface FileEntry {
   iconPath?: string;
 }
 
+export interface FileIconResult {
+  iconPath: string | null;
+  exists: boolean;
+}
+
 export type ClipboardItemSort =
   | "createdAtDesc"
   | "updatedAtDesc"

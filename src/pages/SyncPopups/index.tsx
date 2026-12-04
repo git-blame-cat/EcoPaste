@@ -1,8 +1,7 @@
-import { listen } from "@tauri-apps/api/event";
 import { useEventListener, useMount, useUnmount } from "ahooks";
 import { Button } from "antd";
 import type { FC, ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getSyncStatus,
@@ -16,6 +15,7 @@ import ScrollArea from "@/components/ScrollArea";
 import Tooltip from "@/components/Tooltip";
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
+import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { useWindowReady } from "@/hooks/useWindowReady";
 import {
@@ -119,7 +119,6 @@ function useLiveSyncStatus() {
   const mountedRef = useRef(false);
   const loadedRef = useRef(false);
   const dirtyRef = useRef(false);
-  const unlistenRef = useRef<null | (() => void)>(null);
   const refreshRef = useRef<null | (() => Promise<void> | undefined)>(null);
 
   if (!refreshRef.current) {
@@ -139,34 +138,21 @@ function useLiveSyncStatus() {
   }
   const refresh = refreshRef.current;
 
-  const initialize = useCallback(async () => {
-    try {
-      const unlisten = await listen(TAURI_EVENT.SYNC_UPDATED, () => {
-        if (!mountedRef.current || isCurrentWindowDormant()) {
-          dirtyRef.current = true;
-          return;
-        }
-        void refresh();
-      });
-      if (!mountedRef.current) {
-        unlisten();
-        return;
-      }
-      unlistenRef.current = unlisten;
-      void refresh();
-    } catch (error) {
-      log.error("subscribe sync status failed in popup", error);
+  useTauriListen(TAURI_EVENT.SYNC_UPDATED, () => {
+    if (!mountedRef.current || isCurrentWindowDormant()) {
+      dirtyRef.current = true;
+      return;
     }
-  }, [refresh]);
+    void refresh();
+  });
 
   useMount(() => {
     mountedRef.current = true;
-    void initialize();
+    void refresh();
   });
 
   useUnmount(() => {
     mountedRef.current = false;
-    unlistenRef.current?.();
   });
 
   useEffect(() => {

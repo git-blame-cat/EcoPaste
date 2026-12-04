@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listClipboardItems } from "@/commands";
 import type { ClipboardItem, ClipboardItemQuery } from "@/types/clipboard";
-import { recordStartupTiming } from "@/utils/startupTiming";
 import {
+  CLIPBOARD_CACHE_MAX_ROWS,
+  CLIPBOARD_PAGE_SIZE,
+  CLIPBOARD_PRELOAD_ROWS,
   type ClipboardItemsRange,
   getMissingClipboardRanges,
+  isClipboardRangeLoaded,
+  normalizeClipboardFetchRange,
 } from "./clipboardItemRanges";
-import { upsertClipboardItemCache } from "./clipboardItemUpdates";
-
-/**
- * 预加载范围按页对齐，实际请求只读取其中尚未加载的部分。
- */
-const PAGE_SIZE = 30;
-const PRELOAD_ROWS = 30;
-const CACHE_MAX_ROWS = 180;
-const CACHE_KEEP_RADIUS = 90;
+import {
+  fetchClipboardPageWithTiming,
+  findClipboardItemInMap,
+  getClipboardItemIndexInMap,
+  mergeClipboardFetchedPage,
+  patchClipboardItemByIdInMap,
+  patchClipboardSourceAppInMap,
+  removeClipboardItemFromMap,
+  serializeClipboardQuery,
+  upsertClipboardItemCache,
+} from "./clipboardItemUpdates";
 
 interface FetchRangeOptions {
   force?: boolean;
@@ -44,7 +49,7 @@ export const useClipboardItems = (
   const loadingRangesRef = useRef<ClipboardItemsRange[]>([]);
   const loadedInitialRef = useRef(false);
   const viewRangeRef = useRef<ClipboardItemsRange>({
-    end: PAGE_SIZE - 1,
+    end: CLIPBOARD_PAGE_SIZE - 1,
     start: 0,
   });
 
@@ -95,7 +100,7 @@ export const useClipboardItems = (
     ): Promise<void> {
       if (options.token !== requestTokenRef.current) return;
 
-      const range = normalizeFetchRange(
+      const range = normalizeClipboardFetchRange(
         rawStartIndex,
         rawEndIndex,
         totalRef.current,
@@ -124,46 +129,27 @@ export const useClipboardItems = (
         ranges.map(async (range) => {
           addLoadingRange(range);
 
-          const requestStartedAt = performance.now();
           try {
-            if (trackStartupRef.current) {
-              recordStartupTiming("clipboard-request", { offset: range.start });
-            }
-            const page = await listClipboardItems({
-              ...queryRef.current,
-              limit: range.end - range.start + 1,
-              offset: range.start,
+            const page = await fetchClipboardPageWithTiming({
+              query: queryRef.current,
+              range,
+              trackStartup: trackStartupRef.current,
             });
-            if (trackStartupRef.current) {
-              recordStartupTiming("clipboard-response", {
-                requestMs: Math.round(performance.now() - requestStartedAt),
-                rows: page.list.length,
-                total: page.total,
-              });
-            }
-
             if (options.token !== requestTokenRef.current) return;
 
-            const nextTotal = Math.max(0, page.total);
-            const nextItems = options.replace
-              ? new Map<number, ClipboardItem>()
-              : new Map(itemsRef.current);
-            page.list.forEach((item, offset) => {
-              const index = range.start + offset;
-              if (index < nextTotal) nextItems.set(index, item);
+            const merged = mergeClipboardFetchedPage({
+              currentItems: itemsRef.current,
+              pageList: page.list,
+              pageTotal: page.total,
+              range,
+              replace: options.replace,
+              viewRange: viewRangeRef.current,
             });
-
-            trimCache(nextItems, viewRangeRef.current, nextTotal);
-            commitItems(nextItems);
-            commitTotal(nextTotal);
+            commitItems(merged.items);
+            commitTotal(merged.total);
             setCommittedQueryKey(requestQueryKey);
             commitLoadedInitial(true);
           } catch {
-            if (trackStartupRef.current) {
-              recordStartupTiming("clipboard-request-failed", {
-                requestMs: Math.round(performance.now() - requestStartedAt),
-              });
-            }
             // 命令包装层已统一 log + toast；这里只避免初始请求失败后卡在 loading。
             if (
               options.token === requestTokenRef.current &&
@@ -180,12 +166,12 @@ export const useClipboardItems = (
               setLoading(false);
             } else if (
               staleRangeRef.current &&
-              !isRangeLoaded(itemsRef.current, viewRangeRef.current)
+              !isClipboardRangeLoaded(itemsRef.current, viewRangeRef.current)
             ) {
               // 数据变化取消了正在补读的可见行时，补完该次滚动，避免占位行一直无法加载。
               void fetchRange(
-                viewRangeRef.current.start - PRELOAD_ROWS,
-                viewRangeRef.current.end + PRELOAD_ROWS,
+                viewRangeRef.current.start - CLIPBOARD_PRELOAD_ROWS,
+                viewRangeRef.current.end + CLIPBOARD_PRELOAD_ROWS,
                 { token: requestTokenRef.current },
               );
             }
@@ -209,61 +195,44 @@ export const useClipboardItems = (
     resetLoadingRanges();
   }, [resetLoadingRanges]);
 
-  const reload = useCallback(() => {
-    itemsRef.current = new Map();
-    const token = requestTokenRef.current + 1;
-    requestTokenRef.current = token;
-    staleRangeRef.current = false;
-    resetLoadingRanges();
-    if (!loadedInitialRef.current) {
-      commitItems(new Map());
-      commitTotal(0);
-      commitLoadedInitial(false);
-      setLoading(true);
-    }
-    viewRangeRef.current = {
-      end: PAGE_SIZE - 1,
-      start: 0,
-    };
+  const restartFromTop = useCallback(
+    (clearCommitted: boolean) => {
+      if (!clearCommitted) itemsRef.current = new Map();
+      const token = requestTokenRef.current + 1;
+      requestTokenRef.current = token;
+      staleRangeRef.current = false;
+      resetLoadingRanges();
 
-    void fetchRange(0, PAGE_SIZE - 1, {
-      force: true,
-      token,
-    });
-  }, [
-    commitItems,
-    commitLoadedInitial,
-    commitTotal,
-    fetchRange,
-    resetLoadingRanges,
-  ]);
+      if (clearCommitted || !loadedInitialRef.current) {
+        commitItems(new Map());
+        commitTotal(0);
+        if (clearCommitted) setCommittedQueryKey("");
+        commitLoadedInitial(false);
+        setLoading(true);
+      }
+
+      viewRangeRef.current = {
+        end: CLIPBOARD_PAGE_SIZE - 1,
+        start: 0,
+      };
+      void fetchRange(0, CLIPBOARD_PAGE_SIZE - 1, { force: true, token });
+    },
+    [
+      commitItems,
+      commitLoadedInitial,
+      commitTotal,
+      fetchRange,
+      resetLoadingRanges,
+    ],
+  );
+
+  const reload = useCallback(() => {
+    restartFromTop(false);
+  }, [restartFromTop]);
 
   const resetAndReload = useCallback(() => {
-    const token = requestTokenRef.current + 1;
-    requestTokenRef.current = token;
-    staleRangeRef.current = false;
-    resetLoadingRanges();
-    commitItems(new Map());
-    commitTotal(0);
-    setCommittedQueryKey("");
-    commitLoadedInitial(false);
-    setLoading(true);
-    viewRangeRef.current = {
-      end: PAGE_SIZE - 1,
-      start: 0,
-    };
-
-    void fetchRange(0, PAGE_SIZE - 1, {
-      force: true,
-      token,
-    });
-  }, [
-    commitItems,
-    commitLoadedInitial,
-    commitTotal,
-    fetchRange,
-    resetLoadingRanges,
-  ]);
+    restartFromTop(true);
+  }, [restartFromTop]);
 
   const reloadCurrentRange = useCallback(async () => {
     const token = requestTokenRef.current + 1;
@@ -272,11 +241,15 @@ export const useClipboardItems = (
     resetLoadingRanges();
 
     const { end, start } = viewRangeRef.current;
-    await fetchRange(start - PRELOAD_ROWS, end + PRELOAD_ROWS, {
-      force: true,
-      replace: true,
-      token,
-    });
+    await fetchRange(
+      start - CLIPBOARD_PRELOAD_ROWS,
+      end + CLIPBOARD_PRELOAD_ROWS,
+      {
+        force: true,
+        replace: true,
+        token,
+      },
+    );
   }, [fetchRange, resetLoadingRanges]);
 
   /**
@@ -294,7 +267,7 @@ export const useClipboardItems = (
         existing: options.existing,
         item,
         items: itemsRef.current,
-        maxItems: CACHE_MAX_ROWS,
+        maxItems: CLIPBOARD_CACHE_MAX_ROWS,
         query: queryRef.current,
         total: totalRef.current,
       });
@@ -314,22 +287,12 @@ export const useClipboardItems = (
   /** 使用一条权威记录携带的来源应用元数据，批量修补当前缓存中的同源卡片。 */
   const patchSourceApp = useCallback(
     (appId: string, source: ClipboardItem) => {
-      let changed = false;
-      const nextItems = new Map(itemsRef.current);
-      for (const [index, item] of nextItems) {
-        if (item.sourceAppId !== appId) continue;
-
-        nextItems.set(index, {
-          ...item,
-          sourceAppAccentEnd: source.sourceAppAccentEnd,
-          sourceAppAccentStart: source.sourceAppAccentStart,
-          sourceAppIconFile: source.sourceAppIconFile,
-          sourceAppIconPath: source.sourceAppIconPath,
-          sourceAppName: source.sourceAppName,
-        });
-        changed = true;
-      }
-      if (changed) commitItems(nextItems);
+      const nextItems = patchClipboardSourceAppInMap(
+        itemsRef.current,
+        appId,
+        source,
+      );
+      if (nextItems) commitItems(nextItems);
     },
     [commitItems],
   );
@@ -341,9 +304,13 @@ export const useClipboardItems = (
         start: Math.max(0, Math.min(startIndex, endIndex)),
       };
 
-      void fetchRange(startIndex - PRELOAD_ROWS, endIndex + PRELOAD_ROWS, {
-        token: requestTokenRef.current,
-      });
+      void fetchRange(
+        startIndex - CLIPBOARD_PRELOAD_ROWS,
+        endIndex + CLIPBOARD_PRELOAD_ROWS,
+        {
+          token: requestTokenRef.current,
+        },
+      );
     },
     [fetchRange],
   );
@@ -357,22 +324,14 @@ export const useClipboardItems = (
 
   const findItemById = useCallback(
     (id: string) => {
-      for (const item of items.values()) {
-        if (item.id === id) return item;
-      }
-
-      return null;
+      return findClipboardItemInMap(items, id);
     },
     [items],
   );
 
   const getItemIndexById = useCallback(
     (id: string) => {
-      for (const [index, item] of items) {
-        if (item.id === id) return index;
-      }
-
-      return null;
+      return getClipboardItemIndexInMap(items, id);
     },
     [items],
   );
@@ -388,21 +347,19 @@ export const useClipboardItems = (
       const wasStale = staleRangeRef.current;
       staleRangeRef.current = false;
 
-      const nextItems = new Map<number, ClipboardItem>();
-      for (const [index, item] of itemsRef.current) {
-        if (item.id === id) continue;
-
-        nextItems.set(index > removeIndex ? index - 1 : index, item);
-      }
-
-      const nextTotal = Math.max(0, totalRef.current - 1);
-      trimCache(nextItems, viewRangeRef.current, nextTotal);
-      commitItems(nextItems);
-      commitTotal(nextTotal);
+      const next = removeClipboardItemFromMap({
+        currentItems: itemsRef.current,
+        id,
+        removeIndex,
+        total: totalRef.current,
+        viewRange: viewRangeRef.current,
+      });
+      commitItems(next.items);
+      commitTotal(next.total);
       if (wasStale) itemsRef.current = new Map();
       void fetchRange(
-        viewRangeRef.current.start - PRELOAD_ROWS,
-        viewRangeRef.current.end + PRELOAD_ROWS,
+        viewRangeRef.current.start - CLIPBOARD_PRELOAD_ROWS,
+        viewRangeRef.current.end + CLIPBOARD_PRELOAD_ROWS,
         {
           force: true,
           token,
@@ -423,18 +380,16 @@ export const useClipboardItems = (
       const token = requestTokenRef.current + 1;
       requestTokenRef.current = token;
       resetLoadingRanges();
-      const index = getItemIndexById(id);
-      const current = index === null ? null : itemsRef.current.get(index);
-
-      if (index !== null && current) {
-        const nextItems = new Map(itemsRef.current);
-        nextItems.set(index, { ...current, ...patch });
-        commitItems(nextItems);
-      }
+      const nextItems = patchClipboardItemByIdInMap(
+        itemsRef.current,
+        getItemIndexById(id),
+        patch,
+      );
+      if (nextItems) commitItems(nextItems);
 
       void fetchRange(
-        viewRangeRef.current.start - PRELOAD_ROWS,
-        viewRangeRef.current.end + PRELOAD_ROWS,
+        viewRangeRef.current.start - CLIPBOARD_PRELOAD_ROWS,
+        viewRangeRef.current.end + CLIPBOARD_PRELOAD_ROWS,
         { token },
       );
     },
@@ -489,82 +444,3 @@ export const useClipboardItems = (
     upsertItem,
   };
 };
-
-function serializeClipboardQuery(query: ClipboardItemQuery) {
-  return [
-    query.favorite ? "1" : "0",
-    query.groupId ?? "",
-    query.keyword ?? "",
-    query.kind ?? "",
-    query.pinned ? "1" : "0",
-    query.sort ?? "",
-  ].join("\0");
-}
-
-function normalizeFetchRange(
-  rawStartIndex: number,
-  rawEndIndex: number,
-  total: number,
-): ClipboardItemsRange | null {
-  if (rawEndIndex < 0) return null;
-
-  const maxKnownIndex = total > 0 ? total - 1 : Math.max(0, rawEndIndex);
-  const clampedStart = Math.max(0, Math.min(rawStartIndex, maxKnownIndex));
-  const clampedEnd = Math.max(
-    clampedStart,
-    Math.min(rawEndIndex, maxKnownIndex),
-  );
-  const start = Math.floor(clampedStart / PAGE_SIZE) * PAGE_SIZE;
-  const end = Math.ceil((clampedEnd + 1) / PAGE_SIZE) * PAGE_SIZE - 1;
-
-  return {
-    end: total > 0 ? Math.min(end, total - 1) : end,
-    start,
-  };
-}
-
-function isRangeLoaded(
-  items: Map<number, ClipboardItem>,
-  range: ClipboardItemsRange,
-) {
-  for (let index = range.start; index <= range.end; index += 1) {
-    if (!items.has(index)) return false;
-  }
-
-  return true;
-}
-
-function trimCache(
-  items: Map<number, ClipboardItem>,
-  viewRange: ClipboardItemsRange,
-  total: number,
-) {
-  for (const [index] of items) {
-    if (index >= total) items.delete(index);
-  }
-
-  if (items.size <= CACHE_MAX_ROWS) return;
-
-  const center = Math.floor((viewRange.start + viewRange.end) / 2);
-  const keepStart = Math.max(0, center - CACHE_KEEP_RADIUS);
-  const keepEnd = Math.min(total - 1, center + CACHE_KEEP_RADIUS);
-  const leadingPinnedEnd = getLeadingPinnedEnd(items);
-
-  for (const [index] of items) {
-    if (index <= leadingPinnedEnd) continue;
-    if (index < keepStart || index > keepEnd) items.delete(index);
-  }
-}
-
-function getLeadingPinnedEnd(items: Map<number, ClipboardItem>) {
-  let index = 0;
-  let lastPinnedIndex = -1;
-
-  while (true) {
-    const item = items.get(index);
-    if (!item?.isPinned) return lastPinnedIndex;
-
-    lastPinnedIndex = index;
-    index += 1;
-  }
-}

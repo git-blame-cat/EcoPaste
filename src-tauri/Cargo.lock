@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "EcoPaste"
-version = "1.1.259"
+version = "1.1.260"
 dependencies = [
  "anyhow",
  "argon2",
@@ -16,6 +16,8 @@ dependencies = [
  "core-graphics 0.25.0",
  "data-encoding",
  "drag",
+ "ecopaste-core",
+ "ecopaste-sync",
  "ecopaste-sync-protocol",
  "file_icon_provider",
  "image",
@@ -1637,6 +1639,54 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "ecopaste-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "ecopaste-sync-protocol",
+ "log",
+ "minicbor",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+ "walkdir",
+]
+
+[[package]]
+name = "ecopaste-sync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chacha20poly1305",
+ "chrono",
+ "data-encoding",
+ "ecopaste-core",
+ "ecopaste-sync-protocol",
+ "iroh",
+ "iroh-mdns-address-lookup",
+ "log",
+ "minicbor",
+ "n0-future",
+ "objc2-foundation",
+ "rand 0.8.7",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+ "walkdir",
+ "zip",
+]
 
 [[package]]
 name = "ecopaste-sync-protocol"

@@ -257,6 +257,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
+          cache-workspace-crates: true
           shared-key: desktop-x86_64-pc-windows-msvc
           workspaces: src-tauri
 
@@ -384,6 +385,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
+          cache-workspace-crates: true
           shared-key: desktop-${{ matrix.target }}
           workspaces: src-tauri
 
@@ -575,6 +577,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
+          cache-workspace-crates: true
           shared-key: android-${{ matrix.tauri_target }}
           workspaces: src-tauri
 

@@ -73,30 +73,32 @@ EcoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
 - 前端通过 `#[tauri::command]` 调 Rust，Rust 用 `emit` 通知刷新。
 - 事件名用 `domain://action`，如 `clipboard://updated`、`settings://updated`、`window://visibility`、`keyboard://nav`。
 - 命令名、事件名、channel/storage key 等跨端或多处复用字面量必须集中维护：Rust 模块常量 + `src/constants/` 同步更新。
+- 分层与文件规模约束见 `docs/architecture.md`：单文件建议保持在 300–700 行，超过 800 行默认触发 `pnpm arch:check` 拦截；`commands/` 不得直接写 `sqlx` 查询，`src-tauri/crates/ecopaste-core` 与 `src-tauri/crates/ecopaste-sync` 禁止反向依赖 `tauri` 或宿主模块。
 
 ## 目录约定
 
 ```text
 src-tauri/
+  crates/
+    ecopaste-core/  # Tauri 无关共享核心（core 基础、db、settings、i18n）
+    ecopaste-sync/  # Tauri 无关同步引擎与 SyncHost 抽象
   src/
-    commands/   # tauri command 入口，只做校验与转发
-    db/         # sqlx 仓储、连接池、模型
-    clipboard/  # 剪贴板读写、监听、内容识别
-    window/     # 窗口管理、定位、平台特化
-    keystroke/  # 模拟粘贴按键注入
-    keyboard/   # OS 级键盘钩子（仅 windows）
-    mouse/      # 全局鼠标钩子，主窗口失焦隐藏（仅 windows）
-    shortcut/   # 全局快捷键
-    tray/       # 托盘菜单
-    menu/       # 列表项右键菜单（macOS muda / Windows webview 窗）
-    drag_out/   # OS 级拖出（文件/图片/文本拖到外部应用）
-    backup/     # .ecopastebak 历史备份导出与接收
-    i18n/       # Rust 侧用户可见文案（托盘、菜单、命令 toast）
-    autostart/  # 开机自启
-    settings/   # 设置模型与持久化
-    core/       # 错误类型、路径、prevent_default（setup 在 lib.rs）
+    commands/       # tauri command 入口，只做校验与转发
+    clipboard/      # 剪贴板读写、监听、内容识别
+    window/         # 窗口管理、定位、平台特化
+    keystroke/      # 模拟粘贴按键注入
+    keyboard/       # OS 级键盘钩子（仅 windows）
+    mouse/          # 全局鼠标钩子，主窗口失焦隐藏（仅 windows）
+    shortcut/       # 全局快捷键
+    tray/           # 托盘菜单
+    menu/           # 列表项右键菜单（macOS muda / Windows webview 窗）
+    drag_out/       # OS 级拖出（文件/图片/文本拖到外部应用）
+    backup/         # .ecopastebak 历史备份导出与接收
+    sync_host.rs    # SyncHost 宿主实现，桥接 Tauri/剪贴板/Android 原生能力
+    android_bridge/ # Android JNI 桥接与原生能力调用
+    db/settings/i18n/core/ # 接入 Tauri AppHandle 与 migrations 的薄宿主门面
   migrations/
-src/            # 前端 components/pages/stores/hooks/locales/utils
+src/                # 前端 commands/types/components/pages/stores/hooks/locales/utils
 ```
 
 ## 常用命令
@@ -109,6 +111,7 @@ pnpm android:build:release
 pnpm android:build:debug
 pnpm lint
 pnpm format
+pnpm arch:check
 pnpm clean:native
 pnpm clean:outputs
 pnpm clean:app-cache
@@ -116,7 +119,7 @@ pnpm clean:app-cache
 source "$HOME/.cargo/env"
 cd src-tauri
 cargo fmt
-cargo clippy -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 cd ../sync-server
 ./docker-up.sh

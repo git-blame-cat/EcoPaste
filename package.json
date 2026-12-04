@@ -1,7 +1,7 @@
 {
   "name": "eco-paste",
   "private": true,
-  "version": "1.1.259",
+  "version": "1.1.260",
   "description": "A local-first clipboard manager for macOS, Windows, and Android.",
   "author": "ayangweb",
   "license": "Apache-2.0",
@@ -41,6 +41,7 @@
     "release-rc": "release-it --verbose --preRelease=rc --preReleaseBase=1",
     "lint": "biome check",
     "format": "biome check --write",
+    "arch:check": "node scripts/checkArchitecture.mjs",
     "preinstall": "npx only-allow pnpm"
   },
   "dependencies": {

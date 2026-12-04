@@ -1,4 +1,6 @@
 mod admin;
+#[cfg(target_os = "android")]
+mod android_bridge;
 mod autostart;
 mod backup;
 mod clipboard;
@@ -17,9 +19,11 @@ mod keystroke;
 mod menu;
 #[cfg(target_os = "windows")]
 mod mouse;
+mod onboarding;
 mod settings;
 mod shortcut;
-mod sync;
+pub use ecopaste_sync as sync;
+mod sync_host;
 mod tray;
 mod update;
 mod window;
@@ -324,7 +328,7 @@ pub fn run() {
                     clipboard_started.elapsed().as_millis()
                 );
                 let sync_started = std::time::Instant::now();
-                sync::init(&handle_db)?;
+                sync_host::init(&handle_db)?;
                 log::info!(
                     "startup timing: stage=sync-scheduled elapsedMs={}",
                     sync_started.elapsed().as_millis()
