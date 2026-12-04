@@ -11,6 +11,11 @@ name: Release CI
         required: false
         type: boolean
         default: false
+      all_targets:
+        description: Also build macOS Intel and legacy Android ABIs
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -24,7 +29,9 @@ jobs:
     name: Prepare Release
     runs-on: ubuntu-latest
     outputs:
+      android_matrix: ${{ steps.release.outputs.android_matrix }}
       android_only: ${{ steps.release.outputs.android_only }}
+      macos_matrix: ${{ steps.release.outputs.macos_matrix }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       release_id: ${{ steps.release.outputs.release_id }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -61,6 +68,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          INPUT_ALL_TARGETS: ${{ inputs.all_targets || 'false' }}
           INPUT_ANDROID_ONLY: ${{ inputs.android_only || 'false' }}
         run: |
           set -euo pipefail
@@ -72,6 +80,19 @@ jobs:
             android_only="true"
           elif [[ "${commit_message}" == *"[android-only]"* ]]; then
             android_only="true"
+          fi
+          all_targets="false"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_ALL_TARGETS}" == "true" ]]; then
+            all_targets="true"
+          elif [[ "${commit_message}" == *"[all-targets]"* ]]; then
+            all_targets="true"
+          fi
+          if [[ "${all_targets}" == "true" ]]; then
+            macos_matrix='[{"bundle_arch":"aarch64","label":"macOS Apple Silicon","os":"macos-latest","target":"aarch64-apple-darwin","updater_target":"darwin-aarch64"},{"bundle_arch":"x64","label":"macOS Intel","os":"macos-26-intel","target":"x86_64-apple-darwin","updater_target":"darwin-x86_64"}]'
+            android_matrix='[{"label":"ARM64","rust_target":"aarch64-linux-android","tauri_target":"aarch64"},{"label":"ARMv7","rust_target":"armv7-linux-androideabi","tauri_target":"armv7"},{"label":"x86","rust_target":"i686-linux-android","tauri_target":"i686"},{"label":"x86_64","rust_target":"x86_64-linux-android","tauri_target":"x86_64"}]'
+          else
+            macos_matrix='[{"bundle_arch":"aarch64","label":"macOS Apple Silicon","os":"macos-latest","target":"aarch64-apple-darwin","updater_target":"darwin-aarch64"}]'
+            android_matrix='[{"label":"ARM64","rust_target":"aarch64-linux-android","tauri_target":"aarch64"}]'
           fi
           version="$(node -p "require('./package.json').version")"
           notes_file="docs/releases/${version}.md"
@@ -155,7 +176,9 @@ jobs:
 
           release_id="$(gh release view "${tag_name}" --json databaseId --jq .databaseId)"
           {
+            echo "android_matrix=${android_matrix}"
             echo "android_only=${android_only}"
+            echo "macos_matrix=${macos_matrix}"
             echo "prerelease=${prerelease}"
             echo "release_id=${release_id}"
             echo "tag_name=${tag_name}"
@@ -233,6 +256,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          add-rust-environment-hash-key: false
           shared-key: desktop-x86_64-pc-windows-msvc
           workspaces: src-tauri
 
@@ -284,6 +308,29 @@ jobs:
           done
           exit 1
 
+      - name: Notify build status
+        if: always()
+        shell: bash
+        env:
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          COMMIT_SHA: ${{ github.sha }}
+          JOB_STATUS: ${{ job.status }}
+          NOTIFY_DINGTALK_WEBHOOK: ${{ secrets.NOTIFY_DINGTALK_WEBHOOK }}
+          NOTIFY_FT07_URL: ${{ secrets.NOTIFY_FT07_URL }}
+          NOTIFY_WECOM_WEBHOOK: ${{ secrets.NOTIFY_WECOM_WEBHOOK }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+          TARGET_LABEL: Windows x64
+        run: |
+          if [[ -f scripts/notifyCiStatus.mjs ]]; then
+            node scripts/notifyCiStatus.mjs
+          fi
+
   build-macos:
     name: Build ${{ matrix.label }}
     needs: release-metadata
@@ -296,17 +343,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - bundle_arch: aarch64
-            label: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            updater_target: darwin-aarch64
-          - bundle_arch: x64
-            label: macOS Intel
-            os: macos-26-intel
-            target: x86_64-apple-darwin
-            updater_target: darwin-x86_64
+        include: ${{ fromJson(needs.release-metadata.outputs.macos_matrix) }}
     steps:
       - name: Checkout release
         uses: actions/checkout@v4
@@ -346,6 +383,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          add-rust-environment-hash-key: false
           shared-key: desktop-${{ matrix.target }}
           workspaces: src-tauri
 
@@ -442,6 +480,29 @@ jobs:
           done
           exit 1
 
+      - name: Notify build status
+        if: always()
+        shell: bash
+        env:
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          COMMIT_SHA: ${{ github.sha }}
+          JOB_STATUS: ${{ job.status }}
+          NOTIFY_DINGTALK_WEBHOOK: ${{ secrets.NOTIFY_DINGTALK_WEBHOOK }}
+          NOTIFY_FT07_URL: ${{ secrets.NOTIFY_FT07_URL }}
+          NOTIFY_WECOM_WEBHOOK: ${{ secrets.NOTIFY_WECOM_WEBHOOK }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+          TARGET_LABEL: ${{ matrix.label }}
+        run: |
+          if [[ -f scripts/notifyCiStatus.mjs ]]; then
+            node scripts/notifyCiStatus.mjs
+          fi
+
   build-android:
     name: Build Android ${{ matrix.label }}
     needs: release-metadata
@@ -452,19 +513,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: ARM64
-            rust_target: aarch64-linux-android
-            tauri_target: aarch64
-          - label: ARMv7
-            rust_target: armv7-linux-androideabi
-            tauri_target: armv7
-          - label: x86
-            rust_target: i686-linux-android
-            tauri_target: i686
-          - label: x86_64
-            rust_target: x86_64-linux-android
-            tauri_target: x86_64
+        include: ${{ fromJson(needs.release-metadata.outputs.android_matrix) }}
     steps:
       - name: Checkout release
         uses: actions/checkout@v4
@@ -525,6 +574,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          add-rust-environment-hash-key: false
           shared-key: android-${{ matrix.tauri_target }}
           workspaces: src-tauri
 
@@ -572,6 +622,29 @@ jobs:
             sleep 3
           done
           exit 1
+
+      - name: Notify build status
+        if: always()
+        shell: bash
+        env:
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          COMMIT_SHA: ${{ github.sha }}
+          JOB_STATUS: ${{ job.status }}
+          NOTIFY_DINGTALK_WEBHOOK: ${{ secrets.NOTIFY_DINGTALK_WEBHOOK }}
+          NOTIFY_FT07_URL: ${{ secrets.NOTIFY_FT07_URL }}
+          NOTIFY_WECOM_WEBHOOK: ${{ secrets.NOTIFY_WECOM_WEBHOOK }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+          TAG_NAME: ${{ needs.release-metadata.outputs.tag_name }}
+          TARGET_LABEL: Android ${{ matrix.label }}
+        run: |
+          if [[ -f scripts/notifyCiStatus.mjs ]]; then
+            node scripts/notifyCiStatus.mjs
+          fi
 
   finalize-release:
     name: Finalize Release

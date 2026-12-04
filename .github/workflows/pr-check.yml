@@ -140,6 +140,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          add-rust-environment-hash-key: false
           workspaces: src-tauri
 
       - name: Rust fmt
